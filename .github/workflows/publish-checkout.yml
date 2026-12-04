@@ -3,6 +3,16 @@ name: Publish checkout
 on:
   workflow_dispatch:
     inputs:
+      ref:
+        description: "Git ref to publish (empty = the dispatched branch). A branch, tag or full commit SHA (actions/checkout does not take short SHAs)."
+        required: false
+        default: ""
+        type: string
+      systems:
+        description: 'JSON array of systems to publish, e.g. ["a","b"] (empty = all)'
+        required: false
+        default: ""
+        type: string
       version:
         description: "OCI tag (empty → .asd :version)"
         required: false
@@ -19,10 +29,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [http-server-protocol, http-server-backend-hunchentoot, http-server-backend-woo, http-server-backend-http2]
+        # inputs.systems (a JSON array) picks some; empty = all.
+        system: ${{ fromJSON(inputs.systems || '["http-server-protocol","http-server-backend-hunchentoot","http-server-backend-woo","http-server-backend-http2"]') }}
     uses: egao1980/cl-repository/.github/workflows/publish-source.yml@main
     with:
       system: ${{ matrix.system }}
+      ref: ${{ inputs.ref }}
       version: ${{ inputs.version }}
       packager-version: ${{ inputs.packager_version }}
     permissions:
