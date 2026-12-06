@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-woo"
-  :version "0.1.0"
+  :version "0.3.0"
   :description "http-server-protocol backend — Woo (Unix / libev)"
   :author "egao1980"
   :license "MIT"
