@@ -26,6 +26,57 @@
          :message "Woo backend is Unix-only (libev)")
   (make-instance 'woo-server :host host :port port :app app))
 
+;;; Response errors (README "Response errors", #19).
+;;; Woo answers an app error after the head with a second 500 head on the
+;;; same connection, and its writer takes any vector (unsafe code).  The
+;;; app is wrapped: before the head → 500; after the head → log once, close
+;;; the socket once the buffered bytes are out (no last chunk).
+
+(defun %check-chunk (chunk)
+  (unless (typep chunk '(or null string (vector (unsigned-byte 8))))
+    (error 'type-error :datum chunk
+                       :expected-type '(or null string (vector (unsigned-byte 8))))))
+
+(defun %check-response (response)
+  "A list body must hold strings only: fail before the head."
+  (when (and (consp response) (cddr response) (listp (third response)))
+    (dolist (chunk (third response))
+      (unless (stringp chunk)
+        (error 'type-error :datum chunk :expected-type 'string))))
+  response)
+
+(defun %abort-socket (socket)
+  "Close SOCKET after the bytes already queued are written."
+  (when (woo.ev.socket:socket-open-p socket)
+    (woo.ev:with-async-writing
+        (socket :write-cb (lambda (s) (woo.ev:close-socket s))))))
+
+(defun %wrap-app (app)
+  (lambda (env)
+    (let ((response (funcall app env)))
+      (if (functionp response)
+          (lambda (responder)
+            (let ((head-sent nil))
+              (handler-case
+                  (funcall response
+                           (lambda (head)
+                             (%check-response head)
+                             (let ((writer (funcall responder head)))
+                               (setf head-sent t)
+                               (when (functionp writer)
+                                 (lambda (body &rest args)
+                                   (%check-chunk body)
+                                   (apply writer body args))))))
+                (error (e)
+                  (vom:error "~A~:[~; (after the response head; connection aborted)~]"
+                             e head-sent)
+                  (if head-sent
+                      (%abort-socket (getf env :clack.io))
+                      (funcall responder
+                               '(500 (:content-type "text/plain")
+                                 ("Internal Server Error"))))))))
+          (%check-response response)))))
+
 (defmethod start ((server woo-server) &key (background t))
   (when (server-running-p server)
     (return-from start server))
@@ -38,7 +89,7 @@
              :message "clack.handler.woo:run not found"))
     (flet ((loop-fn ()
              (handler-case
-                 (funcall run app :address host :port port :debug nil)
+                 (funcall run (%wrap-app app) :address host :port port :debug nil)
                (error (e)
                  (warn "woo loop exited: ~a" e)))))
       (if background

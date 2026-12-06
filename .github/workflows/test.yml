@@ -24,7 +24,7 @@ jobs:
       system: http-server-backend-http2
 
   test-woo:
-    name: Woo smoke (Ubuntu + libev)
+    name: Woo tests + smoke (Ubuntu + libev)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -40,6 +40,10 @@ jobs:
       - uses: egao1980/cl-repository/.github/actions/ci@main
         with:
           phase: install
+          system: http-server-backend-woo
+      - uses: egao1980/cl-repository/.github/actions/ci@main
+        with:
+          phase: test
           system: http-server-backend-woo
       - name: Woo smoke
         shell: bash
