@@ -2,6 +2,7 @@
   (:use #:cl)
   (:export #:http2-server-backend
            #:http2-server
+           #:http2-server-log
            #:make-http2-server-backend
            #:use-http2-server-backend
            #:http2-server-available-p

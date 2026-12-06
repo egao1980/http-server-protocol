@@ -1,16 +1,18 @@
 (defsystem "http-server-backend-woo"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "http-server-protocol backend — Woo (Unix / libev)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("http-server-protocol"
+  :depends-on ((:version "http-server-protocol" "0.4.0")
                "clack-handler-woo"
                "woo"
                "vom"
+               "usocket"
+               "cffi"
                "bordeaux-threads")
   :properties
   (:cl-repo
-   (:ci (:with ("http-server-protocol" "rove" "usocket"))))
+   (:ci (:with ("rove" "usocket"))))
   :serial t
   :pathname "src/backend-woo"
   :components ((:file "package")
@@ -18,7 +20,7 @@
   :in-order-to ((test-op (test-op "http-server-backend-woo/tests"))))
 
 (defsystem "http-server-backend-woo/tests"
-  :depends-on ("http-server-backend-woo" "rove" "usocket" "bordeaux-threads")
+  :depends-on ("http-server-backend-woo" "rove" "usocket" "bordeaux-threads" "cl+ssl")
   :pathname "tests"
   :serial t
   :components ((:file "raw-client")

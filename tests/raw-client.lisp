@@ -6,7 +6,7 @@
   (:export #:free-port #:raw-exchange #:get-request #:+last-chunk+ #:count-of
            #:header-end #:contract-app
            #:check-streaming-ok #:check-late-abort #:check-early-500
-           #:check-empty-503))
+           #:check-empty-503 #:burst #:status-line))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -131,9 +131,15 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
     (rove:ok (= 1 (count-of "HTTP/1.1" text)) "no second status line")))
 
 (defun check-early-500 (port path)
-  (let ((text (raw-exchange port (get-request path :close t))))
+  "A 500 with a text/plain \"Internal Server Error\" body, like every backend."
+  (let* ((text (raw-exchange port (get-request path :close t)))
+         (body-start (header-end text)))
     (rove:ok (eql 0 (search "HTTP/1.1 500" text)) (format nil "~A: 500" path))
-    (rove:ok (= 1 (count-of "HTTP/1.1" text)) "one status line")))
+    (rove:ok (= 1 (count-of "HTTP/1.1" text)) "one status line")
+    (rove:ok (search "content-type: text/plain" (string-downcase text))
+             "text/plain")
+    (rove:ok (and body-start (search "Internal Server Error" text :start2 body-start))
+             "body says Internal Server Error")))
 
 (defun check-empty-503 (port)
   (let* ((text (raw-exchange port (get-request "/empty-503" :close t)))
@@ -144,3 +150,43 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
     (rove:ok body-start)
     (rove:ok (and body-start (= (length text) body-start))
              "body stays empty (no error page)")))
+
+(defun status-line (socket timeout)
+  "First 12 bytes of the reply on SOCKET, or NIL (reset, closed, timeout)."
+  (handler-case
+      (when (usocket:wait-for-input socket :timeout timeout :ready-only t)
+        (let ((stream (usocket:socket-stream socket))
+              (out (make-string 12)))
+          (dotimes (i 12 out)
+            (let ((byte (read-byte stream nil nil)))
+              (unless byte (return nil))
+              (setf (char out i) (code-char byte))))))
+    (error () nil)))
+
+(defun burst (port n &key (path "/ok") (timeout 10))
+  "Open N connections at once, then send one request on each.
+Returns (values answered-200 failed-connects statuses)."
+  (let ((sockets '())
+        (failed 0))
+    (unwind-protect
+         (progn
+           (dotimes (i n)
+             (handler-case
+                 (push (usocket:socket-connect "127.0.0.1" port
+                                               :element-type '(unsigned-byte 8)
+                                               :timeout 5)
+                       sockets)
+               (error () (incf failed))))
+           (setf sockets (nreverse sockets))
+           (let ((request (map '(vector (unsigned-byte 8)) #'char-code
+                               (get-request path :close t))))
+             (dolist (s sockets)
+               (handler-case
+                   (progn (write-sequence request (usocket:socket-stream s))
+                          (finish-output (usocket:socket-stream s)))
+                 (error () nil))))
+           (let ((statuses (mapcar (lambda (s) (status-line s timeout)) sockets)))
+             (values (count "HTTP/1.1 200" statuses :test #'equal)
+                     failed
+                     statuses)))
+      (dolist (s sockets) (ignore-errors (usocket:socket-close s))))))

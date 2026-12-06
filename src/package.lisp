@@ -19,6 +19,7 @@
            #:server-host
            #:server-port
            #:server-app
+           #:server-log
            #:server-running-p
            #:mark-running))
 

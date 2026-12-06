@@ -1,9 +1,9 @@
 (defsystem "http-server-backend-hunchentoot"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "http-server-protocol backend — Hunchentoot via Clack handler"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("http-server-protocol"
+  :depends-on ((:version "http-server-protocol" "0.4.0")
                "clack-handler-hunchentoot"
                "hunchentoot"
                "flexi-streams"

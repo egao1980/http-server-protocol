@@ -140,8 +140,9 @@
                            #'http-server-protocol/tests/raw:contract-app
                            :host "127.0.0.1" :port ,port
                            :ssl-cert cert :ssl-key key
+                           :log *h2-log*
                            :backend (make-http2-server-backend))))
-             (setf (http-server-backend-http2::http2-server-log server) *h2-log*)
+             (declare (ignorable server))
              (unwind-protect (progn (sleep 0.2) ,@body)
                (http-server-protocol:stop server)
                (uiop:delete-directory-tree dir :validate t
@@ -192,3 +193,25 @@
       (ok (equal "1" (cdr (assoc "retry-after" headers :test #'string-equal))))
       (ok (equal "0" (cdr (assoc "content-length" headers :test #'string-equal))))
       (ok (member body '(nil "") :test #'equal) "body stays empty"))))
+
+(deftest h2-server-log-exported
+  ;; #25
+  (ok (eq :external (nth-value 1 (find-symbol "HTTP2-SERVER-LOG"
+                                              :http-server-backend-http2)))))
+
+(deftest h2-connection-lines-go-to-log
+  ;; #25: http2's own lines ("starting", "Connected", "Disconnected") went to
+  ;; stdout; the server name of the "starting" line went there even when
+  ;; http2's log was redirected.
+  (%with-h2 (port)
+    (ok (eq *h2-log* (http2-server-log server)))
+    (multiple-value-bind (status body code) (%fetch port "/ok")
+      (declare (ignore body))
+      (ok (and (eq :ok status) (eql 200 code))))
+    (sleep 0.3)
+    (let* ((text (get-output-stream-string *h2-log*))
+           (start-line (find-if (lambda (line) (search ": starting" line))
+                                (uiop:split-string text :separator '(#\Newline)))))
+      (ok (search "detached server named HTTP/2 server" start-line)
+          "starting line, server name included")
+      (ok (search "Connected, using" text) "connection line"))))
