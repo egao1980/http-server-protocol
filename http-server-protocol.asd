@@ -20,6 +20,7 @@
                "http-server-backend-hunchentoot"
                "rove"
                "hunchentoot"
+               "bordeaux-threads"
                "usocket")
   :pathname "tests"
   :serial t

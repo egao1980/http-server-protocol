@@ -9,32 +9,40 @@
 (defun %raw-exchange (port request &key (timeout 5) until)
   "Send REQUEST (a string) on a fresh connection to PORT and read the reply.
 Stops at EOF, at TIMEOUT seconds, or when UNTIL (a function of the text
-so far) is true.  Returns (values text closed-p)."
+so far) is true.  Returns (values text closed-p).
+Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
   (let* ((sock (usocket:socket-connect "127.0.0.1" port
                                        :element-type '(unsigned-byte 8)
                                        :timeout timeout))
          (stream (usocket:socket-stream sock))
+         (lock (bt2:make-lock))
          (out (make-array 0 :element-type '(unsigned-byte 8)
                             :adjustable t :fill-pointer 0))
+         (closed-p nil)
          (deadline (+ (get-internal-real-time)
                       (* timeout internal-time-units-per-second))))
-    (unwind-protect
-         (progn
-           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code request)
-                           stream)
-           (finish-output stream)
-           (loop
-             (when (> (get-internal-real-time) deadline)
-               (return (values (%octets->string out) nil)))
-             (when (and until (funcall until (%octets->string out)))
-               (return (values (%octets->string out) nil)))
-             (when (usocket:wait-for-input sock :timeout 0.2 :ready-only t)
-               (let ((byte (handler-case (read-byte stream nil :eof)
-                             (error () :eof))))
-                 (when (eq byte :eof)
-                   (return (values (%octets->string out) t)))
-                 (vector-push-extend byte out)))))
-      (ignore-errors (usocket:socket-close sock)))))
+    (flet ((text () (bt2:with-lock-held (lock) (%octets->string out))))
+      (unwind-protect
+           (progn
+             (write-sequence (map '(vector (unsigned-byte 8)) #'char-code request)
+                             stream)
+             (finish-output stream)
+             (let ((reader
+                     (bt2:make-thread
+                      (lambda ()
+                        (loop for byte = (handler-case (read-byte stream nil :eof)
+                                           (error () :eof))
+                              until (eq byte :eof)
+                              do (bt2:with-lock-held (lock)
+                                   (vector-push-extend byte out))
+                              finally (setf closed-p t)))
+                      :name "raw-exchange reader")))
+               (loop while (and (bt2:thread-alive-p reader)
+                                (< (get-internal-real-time) deadline)
+                                (not (and until (funcall until (text)))))
+                     do (sleep 0.02))
+               (values (text) closed-p)))
+        (ignore-errors (usocket:socket-close sock))))))
 
 (defun %get-request (path &key close)
   (let ((crlf (format nil "~c~c" #\return #\linefeed)))
