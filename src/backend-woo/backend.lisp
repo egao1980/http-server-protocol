@@ -6,8 +6,11 @@
 
 (defclass woo-server (http-server)
   ((backlog :initarg :backlog :initform nil :reader %backlog)
+   (ssl-cert :initarg :ssl-cert :initform nil :reader %ssl-cert)
+   (ssl-key :initarg :ssl-key :initform nil :reader %ssl-key)
    (thread :initform nil :accessor %thread)
-   (stop-fn :initform nil :accessor %stop-fn)))
+   (failure :initform nil :accessor %failure
+            :documentation "The condition that ended the loop, if any.")))
 
 (defun make-woo-backend ()
   (make-instance 'woo-backend))
@@ -19,13 +22,22 @@
 (defmethod backend-make-server ((backend woo-backend)
                                 &key (host "127.0.0.1") (port 8080) app
                                   ssl-cert ssl-key backlog log)
-  (declare (ignore ssl-cert ssl-key))
   (unless app
     (error 'http-server-start-error :message "APP is required"))
   #+win32
   (error 'http-server-start-error
          :message "Woo backend is Unix-only (libev)")
-  (make-instance 'woo-server :host host :port port :app app :log log :backlog backlog))
+  ;; TLS (#23): both files or neither; never a plaintext listener when TLS
+  ;; was asked for.
+  (when (or ssl-cert ssl-key)
+    (unless (and ssl-cert ssl-key)
+      (error 'http-server-start-error
+             :message "Woo TLS needs both :ssl-cert and :ssl-key"))
+    #+woo-no-ssl
+    (error 'http-server-start-error
+           :message "Woo was built without TLS (:woo-no-ssl)"))
+  (make-instance 'woo-server :host host :port port :app app :log log
+                             :backlog backlog :ssl-cert ssl-cert :ssl-key ssl-key))
 
 ;;; Response errors (README "Response errors", #19).
 ;;; Woo answers an app error after the head with a second 500 head on the
@@ -86,45 +98,99 @@
         (vom:error "~A" e)
         +internal-error+))))
 
+;;; Start (#24).  The listening socket is bound here, in the caller: a bind
+;;; failure is an HTTP-SERVER-BIND-ERROR from START, and connections queue
+;;; in the backlog until the loop takes them.  Woo gets a dup of its fd
+;;; (Woo closes what it is given).  RUNNING-P is true while the loop runs
+;;; and false after any exit; a loop that fails right away fails START.
+
+(defun %listen (server)
+  "Bind and listen; return a dup of the fd for Woo."
+  (let ((listener
+          (handler-case
+              (usocket:socket-listen (server-host server) (server-port server)
+                                     :reuse-address t
+                                     :backlog (min (or (%backlog server) 128) 128)
+                                     :element-type '(unsigned-byte 8))
+            (error (e)
+              (error 'http-server-bind-error
+                     :message (format nil "woo: cannot listen on ~A:~A: ~A"
+                                      (server-host server) (server-port server) e))))))
+    (unwind-protect
+         (let ((fd (cffi:foreign-funcall "dup" :int (%socket-fd listener) :int)))
+           (when (minusp fd)
+             (error 'http-server-bind-error :message "woo: dup of the listening fd failed"))
+           fd)
+      (usocket:socket-close listener))))
+
+(defun %socket-fd (listener)
+  (let ((socket (usocket:socket listener)))
+    #+sbcl (sb-bsd-sockets:socket-file-descriptor socket)
+    #+ccl (ccl:socket-os-fd socket)
+    #-(or sbcl ccl)
+    (error 'http-server-start-error
+           :message "Woo backend: no listening fd on this Lisp")))
+
+(defun %run-loop (server fd)
+  "Woo's loop in this thread until it ends.  Clears RUNNING-P on every exit."
+  (let ((run (find-symbol "RUN" :clack.handler.woo))
+        ;; Woo and the wrapper log through vom from this thread.
+        (vom:*log-stream* (or (server-log server) vom:*log-stream*)))
+    (unwind-protect
+         (catch '%stop
+           (apply run (%wrap-app (server-app server))
+                  :address (server-host server) :port (server-port server)
+                  :fd fd :debug nil
+                  ;; Woo asserts a backlog of at most 128 (its default).
+                  :backlog (min (or (%backlog server) 128) 128)
+                  (and (%ssl-cert server)
+                       (list :ssl-cert-file (namestring (%ssl-cert server))
+                             :ssl-key-file (namestring (%ssl-key server))))))
+      (mark-running server nil)
+      (setf (%thread server) nil))))
+
 (defmethod start ((server woo-server) &key (background t))
   (when (server-running-p server)
     (return-from start server))
-  (let* ((run (find-symbol "RUN" :clack.handler.woo))
-         (app (server-app server))
-         (host (server-host server))
-         (port (server-port server)))
-    (unless run
+  (unless (find-symbol "RUN" :clack.handler.woo)
+    (error 'http-server-start-error :message "clack.handler.woo:run not found"))
+  (setf (%failure server) nil)
+  (let ((fd (%listen server)))
+    (mark-running server t)
+    (unless background
+      ;; Foreground: errors reach the caller; STOP from another thread ends it.
+      (setf (%thread server) (bt:current-thread))
+      (%run-loop server fd)
+      (return-from start server))
+    (setf (%thread server)
+          (bt:make-thread
+           (lambda ()
+             (handler-case (%run-loop server fd)
+               (error (e)
+                 (setf (%failure server) e)
+                 (warn "woo loop exited: ~A" e))))
+           :name (format nil "woo-~A" (server-port server))))
+    ;; A loop that cannot start (TLS files, libev) dies at once.
+    (loop repeat 20
+          while (server-running-p server)
+          do (sleep 0.01))
+    (unless (server-running-p server)
       (error 'http-server-start-error
-             :message "clack.handler.woo:run not found"))
-    (flet ((loop-fn ()
-             ;; Woo and the wrapper log through vom from this thread.
-             (let ((vom:*log-stream* (or (server-log server) vom:*log-stream*)))
-               (handler-case
-                   (apply run (%wrap-app app) :address host :port port :debug nil
-                          ;; Woo asserts a backlog of at most 128 (its default).
-                          (and (%backlog server)
-                               (list :backlog (min (%backlog server) 128))))
-                 (error (e)
-                   (warn "woo loop exited: ~a" e))))))
-      (if background
-          (setf (%thread server)
-                (bt:make-thread #'loop-fn :name (format nil "woo-~a" port)))
-          (progn
-            (mark-running server t)
-            (loop-fn)
-            (return-from start server)))
-      ;; Give the accept loop a moment to bind.
-      (sleep 0.1)
-      (mark-running server t)))
+             :message (format nil "woo loop exited at start: ~A"
+                              (or (%failure server) "no error")))))
   server)
 
 (defmethod stop ((server woo-server) &key soft)
   (declare (ignore soft))
-  ;; Woo has no clean public stop from another thread in all versions;
-  ;; destroy the loop thread as a last resort.
+  ;; Woo has no public stop from another thread: unwind the loop out of
+  ;; its thread (foreground: START returns).  The unwind closes the
+  ;; listener and clears RUNNING-P.
   (let ((th (%thread server)))
-    (when (and th (bt:thread-alive-p th))
-      (ignore-errors (bt:destroy-thread th)))
+    (when (and th (not (eq th (bt:current-thread))) (bt:thread-alive-p th))
+      (ignore-errors (bt:interrupt-thread th (lambda () (throw '%stop nil))))
+      (loop repeat 500
+            while (server-running-p server)
+            do (sleep 0.01)))
     (setf (%thread server) nil)
     (mark-running server nil))
   server)

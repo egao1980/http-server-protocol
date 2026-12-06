@@ -6,7 +6,7 @@
   (:export #:free-port #:raw-exchange #:get-request #:+last-chunk+ #:count-of
            #:header-end #:contract-app
            #:check-streaming-ok #:check-late-abort #:check-early-500
-           #:check-empty-503 #:burst))
+           #:check-empty-503 #:burst #:status-line))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -151,7 +151,7 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
     (rove:ok (and body-start (= (length text) body-start))
              "body stays empty (no error page)")))
 
-(defun %status-line (socket timeout)
+(defun status-line (socket timeout)
   "First 12 bytes of the reply on SOCKET, or NIL (reset, closed, timeout)."
   (handler-case
       (when (usocket:wait-for-input socket :timeout timeout :ready-only t)
@@ -185,7 +185,7 @@ Returns (values answered-200 failed-connects statuses)."
                    (progn (write-sequence request (usocket:socket-stream s))
                           (finish-output (usocket:socket-stream s)))
                  (error () nil))))
-           (let ((statuses (mapcar (lambda (s) (%status-line s timeout)) sockets)))
+           (let ((statuses (mapcar (lambda (s) (status-line s timeout)) sockets)))
              (values (count "HTTP/1.1 200" statuses :test #'equal)
                      failed
                      statuses)))

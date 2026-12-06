@@ -67,7 +67,7 @@ Woo serves every connection from one libev loop: no per-connection threads, no c
 
 - `http-server-protocol` 0.4.0: `:log` on `serve` / `backend-make-server`, `server-log` (#25). Backends need it: hunchentoot 0.3.0, woo 0.5.0, http2 0.5.0.
 - `http-server-backend-hunchentoot` 0.3.0: `:backlog` → `:listen-backlog`; worker cap on `make-hunchentoot-backend` (#26).
-- `http-server-backend-woo` 0.5.0: an app error or bad list body before the head gets a `text/plain` "Internal Server Error" 500, like the other backends (Woo's own had an empty body) (#25); `:backlog` (#26).
+- `http-server-backend-woo` 0.5.0: an app error or bad list body before the head gets a `text/plain` "Internal Server Error" 500, like the other backends (Woo's own had an empty body) (#25); `:backlog` (#26); TLS: `:ssl-cert` + `:ssl-key` serve TLS, one without the other (or a `:woo-no-ssl` build) is an `http-server-start-error` before binding (#23); `start` binds in the caller (bind failure → `http-server-bind-error`), a loop that dies at start fails `start`, `running-p` is false after any loop exit, foreground `start` returns after `stop` (#24).
 - `http-server-backend-http2` 0.5.0: `http2-server-log` exported; http2's connection lines go to the server's log, not stdout (#25); `:backlog` (#26).
 - `http-server-backend-hunchentoot` 0.2.0: own Clack response writer, bad chunks abort (#18); no "Wake-for-shutdown connect failed" on stop (#20).
 - `http-server-backend-woo` 0.4.0: response-error contract (#19); tests in `http-server-backend-woo/tests`.

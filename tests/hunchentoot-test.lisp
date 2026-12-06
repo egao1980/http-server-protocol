@@ -106,17 +106,24 @@
 
 (deftest worker-cap-answers-503
   ;; MAX-THREAD-COUNT / MAX-ACCEPT-COUNT on the backend: over the cap a
-  ;; connection gets 503 at once.
+  ;; connection gets 503 at once, before it sends a request.  (Reading it
+  ;; before writing: on Windows a write to the closed socket resets it and
+  ;; drops the 503.)
   (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port)
                       :log (make-broadcast-stream)
                       :backend (http-server-backend-hunchentoot:make-hunchentoot-backend
-                                :max-thread-count 2 :max-accept-count 3))))
+                                :max-thread-count 2 :max-accept-count 3)))
+        (sockets '()))
     (unwind-protect
          (progn
            (sleep 0.1)
-           (multiple-value-bind (answered failed statuses) (burst (srv:server-port s) 4)
-             (declare (ignore answered))
-             (ok (zerop failed))
-             (ok (member "HTTP/1.1 503" statuses :test #'equal)
-                 "over the cap → 503")))
+           (dotimes (i 3)
+             (push (usocket:socket-connect "127.0.0.1" (srv:server-port s)
+                                           :element-type '(unsigned-byte 8)
+                                           :timeout 5)
+                   sockets)
+             (sleep 0.2))
+           (ok (equal "HTTP/1.1 503" (status-line (first sockets) 5))
+               "third connection, over the cap → 503"))
+      (dolist (socket sockets) (ignore-errors (usocket:socket-close socket)))
       (srv:stop s))))
