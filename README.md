@@ -22,6 +22,20 @@ Brief: [`cl-stack/docs/capabilities/http-server.md`](https://github.com/egao1980
   …)
 ```
 
+## Response errors
+
+The app contract (Clack) says what to send. When it fails:
+
+- Error before the head is sent: `500`, the error is logged once.
+- Error after the head (a streaming body): the error is logged once and the connection is closed. A chunked body gets no last chunk, a `Content-Length` body stays short. The client sees a broken transfer, never a clean response.
+- An explicit status with an empty body (`(503 (:retry-after "1") ())`) is sent with an empty body.
+
+Hunchentoot backend: since 0.1.1 (#16).
+
+## Changes
+
+- `http-server-backend-hunchentoot` 0.1.1: late body errors abort the connection; empty bodies stay empty (#16).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

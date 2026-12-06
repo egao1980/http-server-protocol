@@ -19,11 +19,14 @@
   :depends-on ("http-server-protocol"
                "http-server-backend-hunchentoot"
                "rove"
+               "hunchentoot"
+               "bordeaux-threads"
                "usocket")
   :pathname "tests"
   :serial t
   :components ((:file "package")
-               (:file "protocol-test"))
+               (:file "protocol-test")
+               (:file "hunchentoot-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

@@ -17,10 +17,62 @@
   "Bind *HTTP-SERVER-BACKEND* to Hunchentoot. Returns the backend."
   (setf *http-server-backend* (make-hunchentoot-backend)))
 
+;;; Response errors (http-server-protocol#16).
+;;; Clack's ACCEPTOR-DISPATCH-REQUEST answers any error with a fresh 500.
+;;; After the head is out that writes to a NIL stream, and Hunchentoot then
+;;; ends the chunked body cleanly: the client sees a complete 200.
+;;; Here: before the head → 500; after the head → log once, close the
+;;; connection with no last chunk.  An empty body stays empty.
+
+(defclass stack-acceptor-mixin () ()
+  (:documentation "Clack acceptor with http-server-protocol error rules."))
+
+(defclass stack-acceptor (stack-acceptor-mixin clack.handler.hunchentoot::clack-acceptor) ())
+
+#-hunchentoot-no-ssl
+(defclass stack-ssl-acceptor (stack-acceptor-mixin clack.handler.hunchentoot::clack-ssl-acceptor) ())
+
 (defun %clack-acceptor-class (&key ssl)
   (if ssl
-      (find-symbol "CLACK-SSL-ACCEPTOR" :clack.handler.hunchentoot)
-      (find-symbol "CLACK-ACCEPTOR" :clack.handler.hunchentoot)))
+      #-hunchentoot-no-ssl 'stack-ssl-acceptor #+hunchentoot-no-ssl nil
+      'stack-acceptor))
+
+(defun %abort-connection ()
+  "Leave PROCESS-CONNECTION without finishing the response.
+Hunchentoot's cleanup closes the stream with :ABORT T, so a chunked body
+gets no last chunk and a Content-Length body stays short."
+  (throw '%abort-connection nil))
+
+(defmethod hunchentoot:process-connection :around
+    ((acceptor stack-acceptor-mixin) socket)
+  (declare (ignore socket))
+  (catch '%abort-connection
+    (call-next-method)))
+
+(defmethod hunchentoot:acceptor-dispatch-request
+    ((acceptor stack-acceptor-mixin) request)
+  (let ((app (clack.handler.hunchentoot::acceptor-app acceptor))
+        (env (clack.handler.hunchentoot::acceptor-handle-request acceptor request))
+        (hunchentoot:*catch-errors-p* nil))
+    (flet ((respond ()
+             (clack.handler.hunchentoot::handle-response (funcall app env))
+             ;; Nothing sent (empty body): an empty string keeps Hunchentoot
+             ;; from substituting its status page.
+             (if hunchentoot::*headers-sent* nil "")))
+      (if (clack.handler.hunchentoot::acceptor-debug acceptor)
+          (respond)
+          (handler-case (respond)
+            (error (e)
+              (let ((late hunchentoot::*headers-sent*))
+                (hunchentoot:acceptor-log-message
+                 acceptor :error "~A~:[~; (after the response head; connection aborted)~]"
+                 e late)
+                (if late
+                    (%abort-connection)
+                    (progn
+                      (setf (hunchentoot:return-code*) hunchentoot:+http-internal-server-error+
+                            (hunchentoot:content-type*) "text/plain")
+                      "Internal Server Error")))))))))
 
 (defmethod backend-make-server ((backend hunchentoot-backend)
                                 &key (host "127.0.0.1") (port 8080) app
@@ -41,7 +93,7 @@
          (class (%clack-acceptor-class :ssl ssl)))
     (unless class
       (error 'http-server-start-error
-             :message "clack.handler.hunchentoot acceptor class not found"))
+             :message "Hunchentoot was built without SSL (:hunchentoot-no-ssl)"))
     (when init (funcall init))
     (let ((acceptor
             (if ssl
