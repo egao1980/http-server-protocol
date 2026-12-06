@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-http2"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "egao1980"
   :license "MIT"
@@ -12,10 +12,11 @@
   :in-order-to ((test-op (test-op "http-server-backend-http2/tests"))))
 
 (defsystem "http-server-backend-http2/tests"
-  :depends-on ("http-server-backend-http2" "rove")
+  :depends-on ("http-server-backend-http2" "rove" "usocket" "bordeaux-threads")
   :pathname "tests"
   :serial t
-  :components ((:file "http2-package")
+  :components ((:file "raw-client")
+               (:file "http2-package")
                (:file "http2-backend-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
