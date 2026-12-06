@@ -10,11 +10,14 @@
 (defclass http2-server (http-server-protocol:http-server)
   ((ssl-cert :initarg :ssl-cert :initform nil :accessor http2-server-ssl-cert)
    (ssl-key :initarg :ssl-key :initform nil :accessor http2-server-ssl-key)
-   (handler :initform nil :accessor http2-server-handler)))
+   (handler :initform nil :accessor http2-server-handler)
+   (log :initarg :log :initform nil :accessor http2-server-log
+        :documentation "Stream for app errors; NIL → *ERROR-OUTPUT*.")))
 
 (defvar *http2-connect-ready* nil)
 
 (defgeneric http2-connect-app (connection))
+(defgeneric http2-connect-server (connection))
 (defgeneric http2-stream-protocol (stream))
 (defgeneric (setf http2-stream-protocol) (value stream))
 (defgeneric http2-stream-request-headers (stream))
@@ -110,7 +113,9 @@
              :message "http2 missing VANILLA-SERVER-CONNECTION"))
     (unless (find-class 'http2-connect-connection nil)
       (eval `(defclass http2-connect-connection (,vanilla)
-               ((app :initarg :app :accessor http2-connect-app))
+               ((app :initarg :app :accessor http2-connect-app)
+                (server :initarg :server :initform nil
+                        :accessor http2-connect-server))
                (:documentation
                 "H2 server connection that advertises ENABLE_CONNECT_PROTOCOL."))))
     (unless (find-class 'http2-connect-stream nil)
@@ -142,11 +147,11 @@
              (when (and (connect-method-p (,get-method stream))
                         (string-equal (http2-stream-protocol stream) "websocket")
                         (not (http2-stream-connect-dispatched-p stream)))
-               (%dispatch-clack stream :connect t))))
+               (%dispatch-clack stream :connect-p t))))
     (eval `(defmethod ,peer-ends ((stream http2-connect-stream))
              (if (http2-stream-connect-dispatched-p stream)
                  nil
-                 (%dispatch-clack stream :connect nil))))
+                 (%dispatch-clack stream :connect-p nil))))
     (setf *http2-connect-ready* t)
     (values send-headers get-method get-path get-scheme get-authority
             get-connection make-out)))
@@ -177,95 +182,153 @@
               :protocol (http2-stream-protocol stream)
               :connect-p (and connect-p t))))))
 
-(defun %octets (body start end)
-  (cond
-    ((stringp body)
-     (let* ((s (or start 0))
-            (e (or end (length body)))
-            (out (make-array (- e s) :element-type '(unsigned-byte 8))))
-       (loop for i from s below e
-             for j from 0
-             do (setf (aref out j) (logand #xff (char-code (char body i)))))
-       out))
-    ((and (zerop (or start 0))
-          (or (null end) (eql end (length body))))
-     body)
-    (t (subseq body (or start 0) end))))
+;;; Responses.  README "Response errors" (#19): an app error before the
+;;; head → 500; after the head → logged once and the stream is reset
+;;; (RST_STREAM INTERNAL_ERROR).  HTTP/2 multiplexes, so the connection and
+;;; its other streams stay up: RST_STREAM is the protocol's "abort".
 
-(defun %send-status-headers (stream status headers)
-  (let ((send (%h2-sym "SEND-HEADERS" :http2/core)))
-    (funcall send stream
-             (cons (list :status (format nil "~D" status))
-                   (loop for (key value) on headers by #'cddr
-                         collect (list (string-downcase
-                                        (if (symbolp key)
-                                            (symbol-name key)
-                                            (string key)))
-                                       (princ-to-string value))))
-             :end-stream nil :end-headers t)))
+(defun %octets (body start end)
+  "BODY (string → UTF-8, or octet vector) from START to END as octets."
+  (let ((s (or start 0))
+        (e (or end (length body))))
+    (etypecase body
+      (string
+       (funcall (%h2-sym "STRING-TO-OCTETS" :flexi-streams)
+                body :start s :end e :external-format :utf-8))
+      ((vector (unsigned-byte 8))
+       (if (and (zerop s) (= e (length body)))
+           body
+           (subseq body s e))))))
+
+(defun %check-chunk (chunk)
+  (unless (typep chunk '(or null string (vector (unsigned-byte 8))))
+    (error 'type-error :datum chunk
+                       :expected-type '(or null string (vector (unsigned-byte 8))))))
+
+(defun %check-list-body (body)
+  "A list body holds strings only.  Checked before the head goes out."
+  (when (listp body)
+    (dolist (chunk body)
+      (unless (stringp chunk)
+        (error 'type-error :datum chunk :expected-type 'string)))))
+
+(defun %header-list (status headers)
+  (cons (list :status (format nil "~D" status))
+        (loop for (key value) on headers by #'cddr
+              collect (list (string-downcase
+                             (if (symbolp key) (symbol-name key) (string key)))
+                            (princ-to-string value)))))
+
+(defun %send-status-headers (stream status headers &key end-stream)
+  (funcall (%h2-sym "SEND-HEADERS" :http2/core)
+           stream (%header-list status headers)
+           :end-stream end-stream :end-headers t))
 
 (defun %write-clack-body (stream body)
-  (let ((make-out (find-symbol "MAKE-TRANSPORT-OUTPUT-STREAM" :http2/core)))
-    (unless make-out
-      (error 'http-server-protocol:http-server-start-error
-             :message "http2 missing MAKE-TRANSPORT-OUTPUT-STREAM"))
-    (with-open-stream (out (funcall make-out stream :utf8 nil))
-      (etypecase body
-        (null)
-        (cons (dolist (string body) (princ string out)))
-        (vector (write-sequence body out))
-        (pathname
-         (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8))))
-           (with-open-file (in body :element-type '(unsigned-byte 8))
-             (loop for len = (read-sequence buffer in)
-                   while (plusp len)
-                   do (write-sequence buffer out :end len)))))))))
+  "Send BODY (list of strings, octet vector or pathname) and end the stream."
+  (with-open-stream (out (funcall (%h2-sym "MAKE-TRANSPORT-OUTPUT-STREAM" :http2/core)
+                                  stream nil nil))
+    (etypecase body
+      (null)
+      (cons (dolist (string body) (write-sequence (%octets string 0 nil) out)))
+      (vector (write-sequence body out))
+      (pathname
+       (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8))))
+         (with-open-file (in body :element-type '(unsigned-byte 8))
+           (loop for len = (read-sequence buffer in)
+                 while (plusp len)
+                 do (write-sequence buffer out :end len))))))))
 
-(defun %connect-responder (stream)
+(defun %empty-body-p (body)
+  (or (null body) (and (consp body) (every (lambda (s) (zerop (length s))) body))))
+
+(defun %send-full-response (stream status headers body connect-p head-sent)
+  "Head + whole BODY.  An empty body ends the stream on the HEADERS frame,
+with Content-Length: 0 where one is allowed."
+  (%check-list-body body)
+  (cond
+    (connect-p
+     (%send-status-headers stream status headers)
+     (funcall head-sent))
+    ((%empty-body-p body)
+     (%send-status-headers
+      stream status
+      (if (or (getf headers :content-length) (< status 200) (= status 204) (= status 304))
+          headers
+          (list* :content-length 0 headers))
+      :end-stream t)
+     (funcall head-sent))
+    (t
+     (%send-status-headers stream status headers)
+     (funcall head-sent)
+     (%write-clack-body stream body))))
+
+(defun %connect-responder (stream head-sent)
   (lambda (status-and-headers)
     (%send-status-headers stream (first status-and-headers)
                           (second status-and-headers))
-    (lambda (body &key (start 0) (end (and body (length body)))
-                    &allow-other-keys)
+    (funcall head-sent)
+    (lambda (body &key (start 0) end &allow-other-keys)
+      (%check-chunk body)
       (when body
-        (let ((write (%h2-sym "WRITE-DATA-FRAME" :http2/core))
-              (chunk (%octets body start end)))
-          (funcall write stream chunk :end-stream nil))))))
+        (funcall (%h2-sym "WRITE-DATA-FRAME" :http2/core)
+                 stream (%octets body start end) :end-stream nil)))))
 
-(defun %http-responder (stream)
-  (lambda (status-and-headers)
-    (%send-status-headers stream (first status-and-headers)
-                          (second status-and-headers))
-    (lambda (body &key (start 0) (end (and body (length body)))
-                    &allow-other-keys)
-      (when body
-        (%write-clack-body stream
-                           (if (or (stringp body) (vectorp body))
-                               (%octets body start end)
-                               body))))))
+(defun %http-responder (stream head-sent)
+  (lambda (response)
+    (destructuring-bind (status headers &optional (body nil body-p)) response
+      (if body-p
+          (progn (%send-full-response stream status headers body nil head-sent)
+                 nil)
+          (progn
+            (%send-status-headers stream status headers)
+            (funcall head-sent)
+            (let ((out (funcall (%h2-sym "MAKE-TRANSPORT-OUTPUT-STREAM" :http2/core)
+                                stream nil nil)))
+              (lambda (chunk &key (start 0) end close &allow-other-keys)
+                (%check-chunk chunk)
+                (when chunk
+                  (write-sequence (%octets chunk start end) out))
+                (if close (close out) (force-output out)))))))))
+
+(defun %log-app-error (connection condition late)
+  (let ((server (http2-connect-server connection)))
+    (format (or (and server (http2-server-log server)) *error-output*)
+            "~&[http2] ~A~:[~; (after the response head; stream reset)~]~%"
+            condition late)))
+
+(defun %reset-stream (stream)
+  "RST_STREAM INTERNAL_ERROR: the peer sees a failed stream, not an end."
+  (let ((conn (funcall (%h2-sym "GET-CONNECTION" :http2/core) stream)))
+    (funcall (%h2-sym "WRITE-RST-STREAM-FRAME" :http2/core)
+             stream (symbol-value (%h2-sym "+INTERNAL-ERROR+" :http2/core)))
+    (funcall (%h2-sym "FLUSH-HTTP2-DATA" :http2/core) conn)
+    (funcall (%h2-sym "CLOSE-HTTP2-STREAM" :http2/core) stream :reset)))
 
 (defun %dispatch-clack (stream &key connect-p)
   (when connect-p
     (setf (http2-stream-connect-dispatched-p stream) t))
-  (let* ((get-connection (%h2-sym "GET-CONNECTION" :http2/core))
-         (conn (funcall get-connection stream))
+  (let* ((conn (funcall (%h2-sym "GET-CONNECTION" :http2/core) stream))
          (app (http2-connect-app conn))
-         (response (funcall app (%clack-env stream :connect-p connect-p))))
-    (cond
-      ((functionp response)
-       (funcall response
-                (if connect-p
-                    (%connect-responder stream)
-                    (%http-responder stream))))
-      ((consp response)
-       (destructuring-bind (status headers body) response
-         (%send-status-headers stream status headers)
-         (unless connect-p
-           (%write-clack-body stream body))))
-      (t
-       (%send-status-headers stream 500 '(:content-type "text/plain"))
-       (unless connect-p
-         (%write-clack-body stream '("dispatch error")))))))
+         (late nil)
+         (head-sent (lambda () (setf late t))))
+    (handler-case
+        (let ((response (funcall app (%clack-env stream :connect-p connect-p))))
+          (etypecase response
+            (function
+             (funcall response (if connect-p
+                                   (%connect-responder stream head-sent)
+                                   (%http-responder stream head-sent))))
+            (cons
+             (destructuring-bind (status headers &optional body) response
+               (%send-full-response stream status headers body connect-p head-sent)))))
+      (error (e)
+        (%log-app-error conn e late)
+        (cond
+          (late (%reset-stream stream))
+          (connect-p (%send-status-headers stream 500 '() :end-stream t))
+          (t (%send-full-response stream 500 '(:content-type "text/plain")
+                                  '("Internal Server Error") nil (lambda ()))))))))
 
 (defmethod http-server-protocol:backend-make-server
     ((backend http2-server-backend) &key host port app ssl-cert ssl-key backlog)
@@ -299,6 +362,7 @@
                      :connection-class 'http2-connect-connection
                      :connection-args
                      (list :app (http-server-protocol:server-app server)
+                           :server server
                            :stream-class 'http2-connect-stream)))))
     (setf (http2-server-handler server) handler)
     (http-server-protocol:mark-running server t)

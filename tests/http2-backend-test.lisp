@@ -81,3 +81,114 @@
                 (ok (equal "websocket"
                            (gethash "protocol"
                                     (http2-stream-request-headers stream))))))))))
+
+;;; Response-error contract over HTTP/2 (#19).  HTTP/2 has no "close the
+;;; connection mid-body": the protocol equivalent is RST_STREAM.  Late
+;;; failure → RST_STREAM INTERNAL_ERROR (no END_STREAM), logged once.
+;;; Needs the openssl CLI for a throwaway certificate.
+
+(defun %make-cert (dir)
+  "Self-signed localhost pair in DIR, or NIL when openssl is missing."
+  (let ((key (merge-pathnames "key.pem" dir))
+        (cert (merge-pathnames "cert.pem" dir)))
+    (ensure-directories-exist key)
+    (handler-case
+        (progn
+          (uiop:run-program
+           (list "openssl" "req" "-new" "-nodes" "-x509" "-days" "2"
+                 "-subj" "/CN=localhost"
+                 "-keyout" (uiop:native-namestring key)
+                 "-out" (uiop:native-namestring cert))
+           :output nil :error-output nil)
+          (values cert key))
+      (error () nil))))
+
+(defun %fetch (port path &key (timeout 10))
+  "GET PATH over h2.  (values :ok body code headers) or (values :error condition);
+:timeout when the client hangs."
+  (let* ((result nil)
+         (client (find-symbol "RETRIEVE-URL" :http2/client))
+         (thread (bt2:make-thread
+                  (lambda ()
+                    (setf result
+                          (handler-case
+                              (multiple-value-bind (body code headers)
+                                  (funcall client (format nil "https://localhost:~D~A" port path))
+                                (list :ok body code headers))
+                            (error (e) (list :error e)))))
+                  :name "h2 fetch"))
+         (deadline (+ (get-internal-real-time)
+                      (* timeout internal-time-units-per-second))))
+    (loop while (and (bt2:thread-alive-p thread)
+                     (< (get-internal-real-time) deadline))
+          do (sleep 0.02))
+    (if result (values-list result) :timeout)))
+
+(defvar *h2-log* nil)
+
+(defmacro %with-h2 ((port) &body body)
+  `(let ((dir (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "h2-test-~36R/" (random (expt 36 6)))
+                                (uiop:temporary-directory)))))
+     (multiple-value-bind (cert key) (%make-cert dir)
+       (if (not (and cert (http2-server-available-p)
+                     (asdf:load-system "http2/client")))
+           (skip "openssl or http2 client/server not available")
+           (let* ((,port (http-server-protocol/tests/raw:free-port))
+                  (*h2-log* (make-string-output-stream))
+                  (server (http-server-protocol:serve
+                           #'http-server-protocol/tests/raw:contract-app
+                           :host "127.0.0.1" :port ,port
+                           :ssl-cert cert :ssl-key key
+                           :backend (make-http2-server-backend))))
+             (setf (http-server-backend-http2::http2-server-log server) *h2-log*)
+             (unwind-protect (progn (sleep 0.2) ,@body)
+               (http-server-protocol:stop server)
+               (uiop:delete-directory-tree dir :validate t
+                                               :if-does-not-exist :ignore)))))))
+
+(defun %stream-reset-code (condition)
+  (let ((received (find-symbol "HTTP-STREAM-ERROR-RECEIVED" :http2/core))
+        (get-code (find-symbol "GET-CODE" :http2/core)))
+    (and received (typep condition received) (funcall get-code condition))))
+
+(deftest h2-ok-completes
+  (%with-h2 (port)
+    (multiple-value-bind (status body code) (%fetch port "/ok")
+      (ok (eq :ok status))
+      (ok (eql 200 code))
+      (ok (equal "partial done" body)))))
+
+(deftest h2-late-failure-resets-stream
+  (dolist (path '("/late" "/bad-chunk" "/bad-vector"))
+    (testing path
+      (%with-h2 (port)
+        (multiple-value-bind (status condition) (%fetch port path)
+          (ok (eq :error status) "client sees a failed stream, not a clean 200")
+          (ok (eql 2 (%stream-reset-code condition))
+              "RST_STREAM with INTERNAL_ERROR"))
+        (multiple-value-bind (status body code) (%fetch port "/ok")
+          (ok (and (eq :ok status) (eql 200 code) (equal "partial done" body))
+              "server keeps serving"))
+        (sleep 0.1)
+        (ok (= 1 (http-server-protocol/tests/raw:count-of
+                  "after the response head" (get-output-stream-string *h2-log*)))
+            "error logged once")))))
+
+(deftest h2-early-failure-is-500
+  (dolist (path '("/early" "/bad-list"))
+    (testing path
+      (%with-h2 (port)
+        (multiple-value-bind (status body code) (%fetch port path)
+          (declare (ignore body))
+          (ok (eq :ok status))
+          (ok (eql 500 code)))))))
+
+(deftest h2-empty-503-keeps-empty-body
+  (%with-h2 (port)
+    (multiple-value-bind (status body code headers) (%fetch port "/empty-503")
+      (ok (eq :ok status))
+      (ok (eql 503 code))
+      (ok (equal "1" (cdr (assoc "retry-after" headers :test #'string-equal))))
+      (ok (equal "0" (cdr (assoc "content-length" headers :test #'string-equal))))
+      (ok (member body '(nil "") :test #'equal) "body stays empty"))))
