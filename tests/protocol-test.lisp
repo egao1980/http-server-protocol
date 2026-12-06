@@ -1,12 +1,5 @@
 (in-package #:http-server-protocol/tests)
 
-(defun %free-port ()
-  "Ask the OS for an ephemeral port."
-  (let* ((sock (usocket:socket-listen "127.0.0.1" 0 :reuseaddress t))
-         (port (usocket:get-local-port sock)))
-    (usocket:socket-close sock)
-    port))
-
 (defun %http-get (host port path)
   (let* ((sock (usocket:socket-connect host port :element-type 'character
                                        :timeout 5))
@@ -29,7 +22,7 @@
   '(200 (:content-type "text/plain") ("ok")))
 
 (deftest serve-get-ok
-  (let* ((port (%free-port))
+  (let* ((port (free-port))
          (server (srv:serve #'%echo-app :host "127.0.0.1" :port port
                             :background t)))
     (unwind-protect
@@ -43,7 +36,7 @@
       (ok (not (srv:running-p server))))))
 
 (deftest with-server-stops
-  (let ((port (%free-port))
+  (let ((port (free-port))
         (saw nil))
     (srv:with-server (s #'%echo-app :host "127.0.0.1" :port port)
       (setf saw (srv:running-p s))
@@ -52,7 +45,7 @@
     (ok saw)))
 
 (deftest stop-idempotent
-  (let* ((port (%free-port))
+  (let* ((port (free-port))
          (s (srv:serve #'%echo-app :host "127.0.0.1" :port port)))
     (srv:stop s)
     (ok (not (srv:running-p s)))

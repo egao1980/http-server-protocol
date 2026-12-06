@@ -24,7 +24,8 @@
                "usocket")
   :pathname "tests"
   :serial t
-  :components ((:file "package")
+  :components ((:file "raw-client")
+               (:file "package")
                (:file "protocol-test")
                (:file "hunchentoot-test"))
   :perform (test-op (o c)
