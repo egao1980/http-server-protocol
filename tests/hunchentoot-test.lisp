@@ -6,13 +6,11 @@
 (defmacro %with-streaming-server ((port log) &body body)
   `(let* ((,port (free-port))
           (,log (make-string-output-stream))
-          (server (srv:serve #'contract-app :host "127.0.0.1" :port ,port)))
+          (server (srv:serve #'contract-app :host "127.0.0.1" :port ,port
+                             :log ,log)))
      (declare (ignorable ,log))
      (unwind-protect
           (progn
-            (setf (hunchentoot:acceptor-message-log-destination
-                   (http-server-backend-hunchentoot::%acceptor server))
-                  ,log)
             (sleep 0.1)
             ,@body)
        (srv:stop server))))
@@ -64,9 +62,61 @@
   ;; listener before Hunchentoot's wake-up connect.
   (let ((log (make-string-output-stream)))
     (dotimes (i 10)
-      (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port))))
-        (setf (hunchentoot:acceptor-message-log-destination
-               (http-server-backend-hunchentoot::%acceptor s))
-              log)
+      (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port)
+                          :log log)))
         (srv:stop s)))
     (ok (not (search "Wake-for-shutdown" (get-output-stream-string log))))))
+
+(deftest serve-log-option
+  ;; #25: one :log stream per server, the same key on every backend.
+  (let ((log (make-string-output-stream)))
+    (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port)
+                        :log log)))
+      (unwind-protect
+           (progn
+             (ok (eq log (srv:server-log s)))
+             (sleep 0.1)
+             (check-early-500 (srv:server-port s) "/early")
+             (sleep 0.1))
+        (srv:stop s)))
+    (ok (search "boom before the head" (get-output-stream-string log))
+        "app error in the :log stream")))
+
+;;; #26: listen backlog and worker cap.
+
+(deftest backlog-reaches-acceptor
+  (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port)
+                      :backlog 256)))
+    (unwind-protect
+         (ok (eql 256 (hunchentoot:acceptor-listen-backlog
+                       (http-server-backend-hunchentoot::%acceptor s))))
+      (srv:stop s))))
+
+(deftest burst-above-50-with-backlog
+  ;; 80 connections open at once, over Hunchentoot's default backlog of 50.
+  (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port)
+                      :backlog 256 :log (make-broadcast-stream))))
+    (unwind-protect
+         (progn
+           (sleep 0.1)
+           (multiple-value-bind (answered failed) (burst (srv:server-port s) 80)
+             (ok (zerop failed) "every connect succeeds")
+             (ok (= 80 answered) "every request answered 200")))
+      (srv:stop s))))
+
+(deftest worker-cap-answers-503
+  ;; MAX-THREAD-COUNT / MAX-ACCEPT-COUNT on the backend: over the cap a
+  ;; connection gets 503 at once.
+  (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port)
+                      :log (make-broadcast-stream)
+                      :backend (http-server-backend-hunchentoot:make-hunchentoot-backend
+                                :max-thread-count 2 :max-accept-count 3))))
+    (unwind-protect
+         (progn
+           (sleep 0.1)
+           (multiple-value-bind (answered failed statuses) (burst (srv:server-port s) 4)
+             (declare (ignore answered))
+             (ok (zerop failed))
+             (ok (member "HTTP/1.1 503" statuses :test #'equal)
+                 "over the cap → 503")))
+      (srv:stop s))))

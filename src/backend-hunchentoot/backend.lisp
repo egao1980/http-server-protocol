@@ -3,15 +3,37 @@
 ;;; Uses clack.handler.hunchentoot's acceptor class + hunchentoot:start/stop
 ;;; so BACKGROUND works (clack.handler.hunchentoot:run joins the accept thread).
 
-(defclass hunchentoot-backend (http-server-backend) ())
+(defclass hunchentoot-backend (http-server-backend)
+  ((max-thread-count :initarg :max-thread-count :initform nil
+                     :reader backend-max-thread-count)
+   (max-accept-count :initarg :max-accept-count :initform nil
+                     :reader backend-max-accept-count))
+  (:documentation "Worker cap (#26): one thread per connection.  Over
+MAX-THREAD-COUNT (Hunchentoot default 100) a connection waits for a thread
+until MAX-ACCEPT-COUNT connections are open (default MAX-THREAD-COUNT + 20),
+then gets 503 \"too many request threads\".  NIL keeps Hunchentoot's default."))
 
 (defclass hunchentoot-server (http-server)
   ((acceptor :initform nil :accessor %acceptor)
    (ssl-cert :initarg :ssl-cert :initform nil :reader %ssl-cert)
-   (ssl-key :initarg :ssl-key :initform nil :reader %ssl-key)))
+   (ssl-key :initarg :ssl-key :initform nil :reader %ssl-key)
+   (backlog :initarg :backlog :initform nil :reader %backlog)
+   (taskmaster-args :initarg :taskmaster-args :initform nil
+                    :reader %taskmaster-args)))
 
-(defun make-hunchentoot-backend ()
-  (make-instance 'hunchentoot-backend))
+(defun make-hunchentoot-backend (&key max-thread-count max-accept-count)
+  "MAX-THREAD-COUNT, MAX-ACCEPT-COUNT: the worker cap (see HUNCHENTOOT-BACKEND).
+Hunchentoot counts the new connection too: MAX-ACCEPT-COUNT must exceed
+MAX-THREAD-COUNT."
+  (check-type max-thread-count (or null (integer 1)))
+  (check-type max-accept-count (or null (integer 1)))
+  (when (and max-thread-count max-accept-count
+             (<= max-accept-count max-thread-count))
+    (error 'http-server-start-error
+           :message "MAX-ACCEPT-COUNT must be greater than MAX-THREAD-COUNT"))
+  (make-instance 'hunchentoot-backend
+                 :max-thread-count max-thread-count
+                 :max-accept-count max-accept-count))
 
 (defun use-hunchentoot-backend ()
   "Bind *HTTP-SERVER-BACKEND* to Hunchentoot. Returns the backend."
@@ -175,12 +197,17 @@ gets no last chunk and a Content-Length body stays short."
 
 (defmethod backend-make-server ((backend hunchentoot-backend)
                                 &key (host "127.0.0.1") (port 8080) app
-                                  ssl-cert ssl-key backlog)
-  (declare (ignore backlog))
+                                  ssl-cert ssl-key backlog log)
   (unless app
     (error 'http-server-start-error :message "APP is required"))
   (make-instance 'hunchentoot-server
-                 :host host :port port :app app
+                 :host host :port port :app app :log log :backlog backlog
+                 :taskmaster-args
+                 (append
+                  (let ((n (backend-max-thread-count backend)))
+                    (and n (list :max-thread-count n)))
+                  (let ((n (backend-max-accept-count backend)))
+                    (and n (list :max-accept-count n))))
                  :ssl-cert ssl-cert :ssl-key ssl-key))
 
 (defmethod start ((server hunchentoot-server) &key (background t))
@@ -195,22 +222,23 @@ gets no last chunk and a Content-Length body stays short."
              :message "Hunchentoot was built without SSL (:hunchentoot-no-ssl)"))
     (when init (funcall init))
     (let ((acceptor
-            (if ssl
-                (make-instance class
-                               :app (server-app server)
-                               :address (server-host server)
-                               :port (server-port server)
-                               :ssl-certificate-file (%ssl-cert server)
-                               :ssl-privatekey-file (%ssl-key server)
-                               :access-log-destination nil
-                               :persistent-connections-p t)
-                (make-instance class
-                               :app (server-app server)
-                               :address (server-host server)
-                               :port (server-port server)
-                               :access-log-destination nil
-                               :error-template-directory nil
-                               :persistent-connections-p t))))
+            (apply #'make-instance class
+                   :app (server-app server)
+                   :address (server-host server)
+                   :port (server-port server)
+                   :access-log-destination nil
+                   :message-log-destination (or (server-log server) *error-output*)
+                   :persistent-connections-p t
+                   :taskmaster (apply #'make-instance
+                                      'hunchentoot:one-thread-per-connection-taskmaster
+                                      (%taskmaster-args server))
+                   (append
+                    (and (%backlog server)
+                         (list :listen-backlog (%backlog server)))
+                    (if ssl
+                        (list :ssl-certificate-file (%ssl-cert server)
+                              :ssl-privatekey-file (%ssl-key server))
+                        (list :error-template-directory nil))))))
       (handler-case
           (progn
             (hunchentoot:start acceptor)

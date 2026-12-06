@@ -1,9 +1,9 @@
 (defsystem "http-server-backend-http2"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("http-server-protocol")
+  :depends-on ((:version "http-server-protocol" "0.4.0"))
   :properties (:cl-repo (:ci (:with ("http2"))))
   :serial t
   :pathname "src"

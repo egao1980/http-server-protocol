@@ -5,7 +5,8 @@
 (defclass woo-backend (http-server-backend) ())
 
 (defclass woo-server (http-server)
-  ((thread :initform nil :accessor %thread)
+  ((backlog :initarg :backlog :initform nil :reader %backlog)
+   (thread :initform nil :accessor %thread)
    (stop-fn :initform nil :accessor %stop-fn)))
 
 (defun make-woo-backend ()
@@ -17,14 +18,14 @@
 
 (defmethod backend-make-server ((backend woo-backend)
                                 &key (host "127.0.0.1") (port 8080) app
-                                  ssl-cert ssl-key backlog)
-  (declare (ignore ssl-cert ssl-key backlog))
+                                  ssl-cert ssl-key backlog log)
+  (declare (ignore ssl-cert ssl-key))
   (unless app
     (error 'http-server-start-error :message "APP is required"))
   #+win32
   (error 'http-server-start-error
          :message "Woo backend is Unix-only (libev)")
-  (make-instance 'woo-server :host host :port port :app app))
+  (make-instance 'woo-server :host host :port port :app app :log log :backlog backlog))
 
 ;;; Response errors (README "Response errors", #19).
 ;;; Woo answers an app error after the head with a second 500 head on the
@@ -51,31 +52,39 @@
     (woo.ev:with-async-writing
         (socket :write-cb (lambda (s) (woo.ev:close-socket s))))))
 
+(defparameter +internal-error+
+  '(500 (:content-type "text/plain") ("Internal Server Error"))
+  "The 500 every backend sends for an app error before the head.")
+
 (defun %wrap-app (app)
   (lambda (env)
-    (let ((response (funcall app env)))
-      (if (functionp response)
-          (lambda (responder)
-            (let ((head-sent nil))
-              (handler-case
-                  (funcall response
-                           (lambda (head)
-                             (%check-response head)
-                             (let ((writer (funcall responder head)))
-                               (setf head-sent t)
-                               (when (functionp writer)
-                                 (lambda (body &rest args)
-                                   (%check-chunk body)
-                                   (apply writer body args))))))
-                (error (e)
-                  (vom:error "~A~:[~; (after the response head; connection aborted)~]"
-                             e head-sent)
-                  (if head-sent
-                      (%abort-socket (getf env :clack.io))
-                      (funcall responder
-                               '(500 (:content-type "text/plain")
-                                 ("Internal Server Error"))))))))
-          (%check-response response)))))
+    (handler-case
+        (let ((response (funcall app env)))
+          (if (functionp response)
+              (lambda (responder)
+                (let ((head-sent nil))
+                  (handler-case
+                      (funcall response
+                               (lambda (head)
+                                 (%check-response head)
+                                 (let ((writer (funcall responder head)))
+                                   (setf head-sent t)
+                                   (when (functionp writer)
+                                     (lambda (body &rest args)
+                                       (%check-chunk body)
+                                       (apply writer body args))))))
+                    (error (e)
+                      (vom:error "~A~:[~; (after the response head; connection aborted)~]"
+                                 e head-sent)
+                      (if head-sent
+                          (%abort-socket (getf env :clack.io))
+                          (funcall responder +internal-error+))))))
+              (%check-response response)))
+      ;; An app error or a bad list body before any head (#25): Woo's own
+      ;; 500 has an empty body.
+      (error (e)
+        (vom:error "~A" e)
+        +internal-error+))))
 
 (defmethod start ((server woo-server) &key (background t))
   (when (server-running-p server)
@@ -88,10 +97,15 @@
       (error 'http-server-start-error
              :message "clack.handler.woo:run not found"))
     (flet ((loop-fn ()
-             (handler-case
-                 (funcall run (%wrap-app app) :address host :port port :debug nil)
-               (error (e)
-                 (warn "woo loop exited: ~a" e)))))
+             ;; Woo and the wrapper log through vom from this thread.
+             (let ((vom:*log-stream* (or (server-log server) vom:*log-stream*)))
+               (handler-case
+                   (apply run (%wrap-app app) :address host :port port :debug nil
+                          ;; Woo asserts a backlog of at most 128 (its default).
+                          (and (%backlog server)
+                               (list :backlog (min (%backlog server) 128))))
+                 (error (e)
+                   (warn "woo loop exited: ~a" e))))))
       (if background
           (setf (%thread server)
                 (bt:make-thread #'loop-fn :name (format nil "woo-~a" port)))

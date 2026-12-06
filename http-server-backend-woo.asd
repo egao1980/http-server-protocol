@@ -1,9 +1,9 @@
 (defsystem "http-server-backend-woo"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "http-server-protocol backend — Woo (Unix / libev)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("http-server-protocol"
+  :depends-on ((:version "http-server-protocol" "0.4.0")
                "clack-handler-woo"
                "woo"
                "vom"

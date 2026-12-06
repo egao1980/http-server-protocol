@@ -11,8 +11,10 @@
   ((ssl-cert :initarg :ssl-cert :initform nil :accessor http2-server-ssl-cert)
    (ssl-key :initarg :ssl-key :initform nil :accessor http2-server-ssl-key)
    (handler :initform nil :accessor http2-server-handler)
+   (backlog :initarg :backlog :initform nil :reader %backlog)
    (log :initarg :log :initform nil :accessor http2-server-log
-        :documentation "Stream for app errors; NIL → *ERROR-OUTPUT*.")))
+        :documentation "Same slot as SERVER-LOG: app errors and http2's own lines
+(\"starting\", \"Connected\", \"Disconnected\").  NIL → *ERROR-OUTPUT* at START.")))
 
 (defvar *http2-connect-ready* nil)
 
@@ -291,9 +293,15 @@ with Content-Length: 0 where one is allowed."
                   (write-sequence (%octets chunk start end) out))
                 (if close (close out) (force-output out)))))))))
 
+(defun %log-stream-symbol ()
+  (%h2-sym "*LOG-STREAM*" :http2/server))
+
 (defun %log-app-error (connection condition late)
+  "To the server's log; START binds http2's *LOG-STREAM* to it for the
+connection threads."
   (let ((server (http2-connect-server connection)))
-    (format (or (and server (http2-server-log server)) *error-output*)
+    (format (or (and server (http2-server-log server))
+                (symbol-value (%log-stream-symbol)))
             "~&[http2] ~A~:[~; (after the response head; stream reset)~]~%"
             condition late)))
 
@@ -331,10 +339,9 @@ with Content-Length: 0 where one is allowed."
                                   '("Internal Server Error") nil (lambda ()))))))))
 
 (defmethod http-server-protocol:backend-make-server
-    ((backend http2-server-backend) &key host port app ssl-cert ssl-key backlog)
-  (declare (ignore backlog))
+    ((backend http2-server-backend) &key host port app ssl-cert ssl-key backlog log)
   (make-instance 'http2-server
-                 :host host :port port :app app
+                 :host host :port port :app app :log log :backlog backlog
                  :ssl-cert ssl-cert :ssl-key ssl-key))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))
@@ -343,6 +350,14 @@ with Content-Length: 0 where one is allowed."
     (error 'http-server-protocol:http-server-start-error
            :message "HTTP/2 server requires :ssl-cert and :ssl-key"))
   (%ensure-connect-classes)
+  ;; http2 (>= 2.1.14) server threads keep the *LOG-STREAM* bound here:
+  ;; its "starting" / "Connected" / "Disconnected" lines go to the
+  ;; server's log, not stdout (#25).
+  (progv (list (%log-stream-symbol))
+      (list (or (http2-server-log server) *error-output*))
+    (%start-http2 server)))
+
+(defun %start-http2 (server)
   (let* ((start (%h2-sym "START" :http2/server))
          (dispatcher-class
            (symbol-value
@@ -352,6 +367,8 @@ with Content-Length: 0 where one is allowed."
            (funcall start
                     (http-server-protocol:server-port server)
                     :host (http-server-protocol:server-host server)
+                    ;; http2 >= 2.1.15; older ones ignore it (backlog 5).
+                    :backlog (or (%backlog server) 128)
                     :dispatcher
                     (make-instance
                      dispatcher-class
