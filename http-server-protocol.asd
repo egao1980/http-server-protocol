@@ -22,7 +22,8 @@
                "rove"
                "hunchentoot"
                "bordeaux-threads"
-               "usocket")
+               "usocket"
+               "cl-stack-ssl")
   :pathname "tests"
   :serial t
   :components ((:file "raw-client")
@@ -30,7 +31,8 @@
                (:file "protocol-test")
                (:file "router-test")
                (:file "werkzeug-parity-test")
-               (:file "hunchentoot-test"))
+               (:file "hunchentoot-test")
+               (:file "hunchentoot-mtls-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

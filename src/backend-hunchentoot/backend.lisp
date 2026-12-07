@@ -7,11 +7,15 @@
   ((max-thread-count :initarg :max-thread-count :initform nil
                      :reader backend-max-thread-count)
    (max-accept-count :initarg :max-accept-count :initform nil
-                     :reader backend-max-accept-count))
+                     :reader backend-max-accept-count)
+   (ssl-client-ca :initarg :ssl-client-ca :initform nil
+                  :reader backend-ssl-client-ca))
   (:documentation "Worker cap (#26): one thread per connection.  Over
 MAX-THREAD-COUNT (Hunchentoot default 100) a connection waits for a thread
 until MAX-ACCEPT-COUNT connections are open (default MAX-THREAD-COUNT + 20),
-then gets 503 \"too many request threads\".  NIL keeps Hunchentoot's default."))
+then gets 503 \"too many request threads\".  NIL keeps Hunchentoot's default.
+SSL-CLIENT-CA: PEM file of the CAs a TLS client certificate must come from;
+a handshake without one fails (mutual TLS).  NIL: no client certificate asked."))
 
 (defclass hunchentoot-server (http-server)
   ((acceptor :initform nil :accessor %acceptor)
@@ -19,12 +23,14 @@ then gets 503 \"too many request threads\".  NIL keeps Hunchentoot's default."))
    (ssl-key :initarg :ssl-key :initform nil :reader %ssl-key)
    (backlog :initarg :backlog :initform nil :reader %backlog)
    (taskmaster-args :initarg :taskmaster-args :initform nil
-                    :reader %taskmaster-args)))
+                    :reader %taskmaster-args)
+   (ssl-client-ca :initarg :ssl-client-ca :initform nil :reader %ssl-client-ca)))
 
-(defun make-hunchentoot-backend (&key max-thread-count max-accept-count)
+(defun make-hunchentoot-backend (&key max-thread-count max-accept-count ssl-client-ca)
   "MAX-THREAD-COUNT, MAX-ACCEPT-COUNT: the worker cap (see HUNCHENTOOT-BACKEND).
 Hunchentoot counts the new connection too: MAX-ACCEPT-COUNT must exceed
-MAX-THREAD-COUNT."
+MAX-THREAD-COUNT.  SSL-CLIENT-CA: CA file for mutual TLS (needs :SSL-CERT and
+:SSL-KEY on SERVE)."
   (check-type max-thread-count (or null (integer 1)))
   (check-type max-accept-count (or null (integer 1)))
   (when (and max-thread-count max-accept-count
@@ -33,7 +39,8 @@ MAX-THREAD-COUNT."
            :message "MAX-ACCEPT-COUNT must be greater than MAX-THREAD-COUNT"))
   (make-instance 'hunchentoot-backend
                  :max-thread-count max-thread-count
-                 :max-accept-count max-accept-count))
+                 :max-accept-count max-accept-count
+                 :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))))
 
 (defun use-hunchentoot-backend ()
   "Bind *HTTP-SERVER-BACKEND* to Hunchentoot. Returns the backend."
@@ -101,7 +108,39 @@ MAX-THREAD-COUNT."
 (defclass stack-acceptor (stack-acceptor-mixin clack.handler.hunchentoot::clack-acceptor) ())
 
 #-hunchentoot-no-ssl
-(defclass stack-ssl-acceptor (stack-acceptor-mixin clack.handler.hunchentoot::clack-ssl-acceptor) ())
+(defclass stack-ssl-acceptor (stack-acceptor-mixin clack.handler.hunchentoot::clack-ssl-acceptor)
+  ((client-context :initarg :client-context :initform nil :accessor %client-context
+                   :documentation "SSL_CTX that asks for and checks a client
+certificate, or NIL.")))
+
+;;; Mutual TLS.  Hunchentoot makes each server stream with cl+ssl on the
+;;; global context; with a client CA the handshake runs on our own context
+;;; (peer verification, fail without a certificate).
+#-hunchentoot-no-ssl
+(defun %make-client-context (ca-file)
+  (let ((ctx (cl+ssl:make-context
+              :verify-mode (logior cl+ssl:+ssl-verify-peer+
+                                   cl+ssl:+ssl-verify-fail-if-no-peer-cert+)
+              :verify-location ca-file)))
+    (cl-stack-ssl:apply-tls-defaults :context ctx)
+    ctx))
+
+#-hunchentoot-no-ssl
+(defmethod hunchentoot:initialize-connection-stream :around ((acceptor stack-ssl-acceptor) stream)
+  (declare (ignore stream))
+  (let ((ctx (%client-context acceptor)))
+    (if ctx
+        (cl+ssl:with-global-context (ctx)
+          (call-next-method))
+        (call-next-method))))
+
+#-hunchentoot-no-ssl
+(defmethod hunchentoot:stop :after ((acceptor stack-ssl-acceptor) &key soft)
+  (declare (ignore soft))
+  (let ((ctx (%client-context acceptor)))
+    (when ctx
+      (setf (%client-context acceptor) nil)
+      (cl+ssl:ssl-ctx-free ctx))))
 
 (defun %clack-acceptor-class (&key ssl)
   (if ssl
@@ -351,7 +390,8 @@ rest over the drain limit."
                     (and n (list :max-thread-count n)))
                   (let ((n (backend-max-accept-count backend)))
                     (and n (list :max-accept-count n))))
-                 :ssl-cert ssl-cert :ssl-key ssl-key))
+                 :ssl-cert ssl-cert :ssl-key ssl-key
+                 :ssl-client-ca (backend-ssl-client-ca backend)))
 
 (defmethod start ((server hunchentoot-server) &key (background t))
   (declare (ignore background))
@@ -379,8 +419,11 @@ rest over the drain limit."
                     (and (%backlog server)
                          (list :listen-backlog (%backlog server)))
                     (if ssl
-                        (list :ssl-certificate-file (%ssl-cert server)
-                              :ssl-privatekey-file (%ssl-key server))
+                        (list* :ssl-certificate-file (%ssl-cert server)
+                               :ssl-privatekey-file (%ssl-key server)
+                               (and (%ssl-client-ca server)
+                                    (list :client-context
+                                          (%make-client-context (%ssl-client-ca server)))))
                         (list :error-template-directory nil))))))
       (handler-case
           (progn
