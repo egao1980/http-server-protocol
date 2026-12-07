@@ -111,7 +111,20 @@ Worker cap. Hunchentoot runs one thread per connection. Over `max-thread-count` 
 
 Woo serves every connection from one libev loop: no per-connection threads, no cap. HTTP/2 runs one thread per connection with no cap.
 
+## Mutual TLS (Hunchentoot)
+
+`:ssl-client-ca` on `make-hunchentoot-backend` (0.5.0): the server asks each
+TLS client for a certificate and refuses the handshake without one from that
+CA file. The context gets cl-stack-ssl's TLS defaults.
+
+```lisp
+(serve #'app :port 8443 :ssl-cert "server.crt" :ssl-key "server.key"
+             :backend (make-hunchentoot-backend :ssl-client-ca "clients-ca.crt"))
+```
+
 ## Changes
+
+- `http-server-backend-hunchentoot` 0.5.0: `:ssl-client-ca` (mutual TLS); loads cl-stack-ssl first, so Hunchentoot's cl+ssl uses the stack's OpenSSL.
 
 - `http-server-protocol` 0.6.0: `query-params` and `bad-query-string`; `router-app` answers a `bad-query-string` from the handler with 400 (#34).
 - `http-server-backend-hunchentoot` 0.4.0: an unread request body no longer becomes the next request (drained up to `*unread-body-drain-limit*`, else the connection closes); the app's `Connection: close` closes the connection (#35).
