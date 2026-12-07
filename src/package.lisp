@@ -93,6 +93,10 @@
            #:route-params
            #:route-param
            #:env-route
+           ;; TLS client certificates (#42)
+           #:route-client-cert
+           #:env-client-cert
+           #:client-cert-verified-p
            ;; query string (#34)
            #:query-params
            #:bad-query-string

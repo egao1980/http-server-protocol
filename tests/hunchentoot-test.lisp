@@ -182,3 +182,9 @@
   (%with-streaming-server (port log)
     (dolist (path '("/close" "/close-stream"))
       (testing path (check-connection-close port path)))))
+
+;;; #41: the app reads the request body (Content-Length, chunked, large).
+
+(deftest request-body-is-readable
+  (%with-streaming-server (port log)
+    (check-echo-body port)))

@@ -2,18 +2,36 @@
 
 ;;; Woo runs its libev loop in the calling thread — BACKGROUND starts a BT thread.
 
-(defclass woo-backend (http-server-backend) ())
+(defclass woo-backend (http-server-backend)
+  ((ssl-client-ca :initarg :ssl-client-ca :initform nil :reader backend-ssl-client-ca)
+   (ssl-client-verify :initarg :ssl-client-verify :initform nil
+                      :reader backend-ssl-client-verify))
+  (:documentation "SSL-CLIENT-CA: PEM file of the CAs a TLS client certificate must
+come from.  SSL-CLIENT-VERIFY: :REQUIRED (the default with a CA; a handshake
+without one fails) or :OPTIONAL (asked for and verified when sent)."))
 
 (defclass woo-server (http-server)
   ((backlog :initarg :backlog :initform nil :reader %backlog)
    (ssl-cert :initarg :ssl-cert :initform nil :reader %ssl-cert)
    (ssl-key :initarg :ssl-key :initform nil :reader %ssl-key)
+   (ssl-client-ca :initarg :ssl-client-ca :initform nil :reader %ssl-client-ca)
+   (ssl-client-verify :initarg :ssl-client-verify :initform nil
+                      :reader %ssl-client-verify)
    (thread :initform nil :accessor %thread)
    (failure :initform nil :accessor %failure
             :documentation "The condition that ended the loop, if any.")))
 
-(defun make-woo-backend ()
-  (make-instance 'woo-backend))
+(defun make-woo-backend (&key ssl-client-ca
+                           (ssl-client-verify (and ssl-client-ca :required)))
+  "SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS (see WOO-BACKEND); need
+:SSL-CERT and :SSL-KEY on SERVE."
+  (check-type ssl-client-verify (member nil :optional :required))
+  (when (and ssl-client-verify (null ssl-client-ca))
+    (error 'http-server-start-error
+           :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
+  (make-instance 'woo-backend
+                 :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
+                 :ssl-client-verify ssl-client-verify))
 
 (defun use-woo-backend ()
   "Bind *HTTP-SERVER-BACKEND* to Woo. Returns the backend."
@@ -36,8 +54,13 @@
     #+woo-no-ssl
     (error 'http-server-start-error
            :message "Woo was built without TLS (:woo-no-ssl)"))
+  (when (and (backend-ssl-client-ca backend) (not ssl-cert))
+    (error 'http-server-start-error
+           :message "Woo client certificates need :ssl-cert and :ssl-key"))
   (make-instance 'woo-server :host host :port port :app app :log log
-                             :backlog backlog :ssl-cert ssl-cert :ssl-key ssl-key))
+                             :backlog backlog :ssl-cert ssl-cert :ssl-key ssl-key
+                             :ssl-client-ca (backend-ssl-client-ca backend)
+                             :ssl-client-verify (backend-ssl-client-verify backend)))
 
 ;;; Response errors (README "Response errors", #19).
 ;;; Woo answers an app error after the head with a second 500 head on the
@@ -93,8 +116,38 @@
     (apply writer body args)
     (when close (%abort-socket socket))))
 
+;;; TLS client certificate (#42): every TLS request's env gets
+;;; :SSL-CLIENT-CERT (DER or NIL) and :SSL-CLIENT-VERIFIED.
+
+(defun %peer-env (env)
+  (let* ((socket (getf env :clack.io))
+         (ssl (and socket (woo.ev.socket:socket-ssl-handle socket))))
+    (if (and ssl (not (cffi:null-pointer-p ssl)))
+        (multiple-value-bind (der verified)
+            (ignore-errors (cl-stack-ssl:ssl-peer-certificate ssl))
+          (list* :ssl-client-cert der
+                 :ssl-client-verified (and der verified t)
+                 env))
+        env)))
+
+(defun %client-context (server)
+  "SSL_CTX that asks for (and with :REQUIRED demands) a client certificate
+from SERVER's client CA, or NIL."
+  (let ((ca (%ssl-client-ca server)))
+    (when ca
+      (cl+ssl:ensure-initialized)
+      (let ((ctx (cl+ssl:make-context
+                  :verify-mode (if (eq (%ssl-client-verify server) :optional)
+                                   cl+ssl:+ssl-verify-peer+
+                                   (logior cl+ssl:+ssl-verify-peer+
+                                           cl+ssl:+ssl-verify-fail-if-no-peer-cert+))
+                  :verify-location ca)))
+        (cl-stack-ssl:apply-tls-defaults :context ctx)
+        ctx))))
+
 (defun %wrap-app (app)
-  (lambda (env)
+  (lambda (raw-env)
+   (let ((env (%peer-env raw-env)))
     (handler-case
         (let ((response (funcall app env)))
           (if (functionp response)
@@ -125,7 +178,7 @@
       ;; 500 has an empty body.
       (error (e)
         (vom:error "~A" e)
-        +internal-error+))))
+        +internal-error+)))))
 
 ;;; Start (#24).  The listening socket is bound here, in the caller: a bind
 ;;; failure is an HTTP-SERVER-BIND-ERROR from START, and connections queue
@@ -164,17 +217,24 @@
   "Woo's loop in this thread until it ends.  Clears RUNNING-P on every exit."
   (let ((run (find-symbol "RUN" :clack.handler.woo))
         ;; Woo and the wrapper log through vom from this thread.
-        (vom:*log-stream* (or (server-log server) vom:*log-stream*)))
+        (vom:*log-stream* (or (server-log server) vom:*log-stream*))
+        (ctx (%client-context server)))
     (unwind-protect
          (catch '%stop
-           (apply run (%wrap-app (server-app server))
-                  :address (server-host server) :port (server-port server)
-                  :fd fd :debug nil
-                  ;; Woo asserts a backlog of at most 128 (its default).
-                  :backlog (min (or (%backlog server) 128) 128)
-                  (and (%ssl-cert server)
-                       (list :ssl-cert-file (namestring (%ssl-cert server))
-                             :ssl-key-file (namestring (%ssl-key server))))))
+           (flet ((run-woo ()
+                    (apply run (%wrap-app (server-app server))
+                           :address (server-host server) :port (server-port server)
+                           :fd fd :debug nil
+                           ;; Woo asserts a backlog of at most 128 (its default).
+                           :backlog (min (or (%backlog server) 128) 128)
+                           (and (%ssl-cert server)
+                                (list :ssl-cert-file (namestring (%ssl-cert server))
+                                      :ssl-key-file (namestring (%ssl-key server)))))))
+             ;; Woo makes each SSL from the global context: ours asks for
+             ;; the client certificate (#42).
+             (if ctx
+                 (cl+ssl:with-global-context (ctx :auto-free-p t) (run-woo))
+                 (run-woo))))
       (mark-running server nil)
       (setf (%thread server) nil))))
 

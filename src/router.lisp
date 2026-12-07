@@ -208,7 +208,10 @@
    (handler :initarg :handler :reader route-handler
             :documentation "Clack app called with the env of a matching request.")
    (properties :initarg :properties :initform nil :accessor route-properties
-               :documentation "Free plist for layers above (OpenAPI schemas, tags…)."))
+               :documentation "Free plist for layers above (OpenAPI schemas, tags…).")
+   (client-cert :initarg :client-cert :initform nil :reader route-client-cert
+                :documentation "NIL, or :REQUIRED: the request needs a verified TLS client
+certificate (the router answers 403 otherwise)."))
   (:documentation "A named, typed path template bound to a Clack app."))
 
 (defun route-parameters (route)
@@ -226,7 +229,10 @@
    (segments :initarg :segments :reader mount-segments)
    (namespace :initarg :namespace :initform nil :reader mount-namespace)
    (target :initarg :target :reader mount-target
-           :documentation "A ROUTER, or a Clack app that gets the rest of the path."))
+           :documentation "A ROUTER, or a Clack app that gets the rest of the path.")
+   (client-cert :initarg :client-cert :initform nil :reader route-client-cert
+                :documentation "NIL, or :REQUIRED (see ROUTE).  Checked for a Clack app
+target; routes of a mounted ROUTER carry their own."))
   (:documentation "A sub-router or app under a path prefix."))
 
 (defmethod print-object ((m route-mount) stream)
@@ -287,11 +293,14 @@
   (when (route-name route)
     (remhash (route-name route) (%router-names router))))
 
-(defun add-route (router template handler &key name (method :get) properties)
+(defun add-route (router template handler &key name (method :get) properties client-cert)
   "Add a route. METHOD: a keyword, a list of keywords, or T (any). A GET route
 also answers HEAD. NAME (a string) makes it reachable from URL-FOR.
+CLIENT-CERT :REQUIRED: only requests with a verified TLS client certificate
+reach HANDLER; others get 403 (see CLIENT-CERT-VERIFIED-P).
 A duplicate name, or the same path shape with an overlapping method, signals
 ROUTE-CONFLICT with restart REPLACE-ROUTE (drop the old ones, add this)."
+  (check-type client-cert (member nil :required))
   (check-type name (or null string))
   (when (and name (find #\: name))
     (error 'route-template-error :template template
@@ -301,7 +310,8 @@ ROUTE-CONFLICT with restart REPLACE-ROUTE (drop the old ones, add this)."
          (node (%node-for router segments))
          (route (make-instance 'route :name name :template template
                                       :segments segments :methods methods
-                                      :handler handler :properties properties))
+                                      :handler handler :properties properties
+                                      :client-cert client-cert))
          (clashes (append
                    (let ((old (and name (gethash name (%router-names router)))))
                      (and old (list old)))
@@ -322,11 +332,13 @@ ROUTE-CONFLICT with restart REPLACE-ROUTE (drop the old ones, add this)."
       (setf (gethash name (%router-names router)) route))
     route))
 
-(defun mount (router prefix target &key namespace)
+(defun mount (router prefix target &key namespace client-cert)
   "Mount TARGET (a ROUTER or a Clack app) under PREFIX (a template, may hold
 parameters). A sub-router's named routes are reachable as \"NAMESPACE:name\".
-A Clack app gets :SCRIPT-NAME = the prefix and :PATH-INFO = the rest."
+A Clack app gets :SCRIPT-NAME = the prefix and :PATH-INFO = the rest.
+CLIENT-CERT :REQUIRED: a Clack app TARGET needs a verified client certificate."
   (check-type namespace (or null string))
+  (check-type client-cert (member nil :required))
   (let* ((prefix (if (and (> (length prefix) 1)
                           (char= (char prefix (1- (length prefix))) #\/))
                      (subseq prefix 0 (1- (length prefix)))
@@ -334,7 +346,8 @@ A Clack app gets :SCRIPT-NAME = the prefix and :PATH-INFO = the rest."
          (segments (if (string= prefix "/") '() (parse-route-template prefix)))
          (node (%node-for router segments))
          (m (make-instance 'route-mount :prefix prefix :segments segments
-                                        :namespace namespace :target target)))
+                                        :namespace namespace :target target
+                                        :client-cert client-cert)))
     (when (and namespace (gethash namespace (%router-namespaces router)))
       (restart-case
           (error 'route-conflict :router router :route m
@@ -701,6 +714,26 @@ inside its segment there too.  NIL when they do not line up."
   "The ROUTE (or mount) the router app dispatched ENV to."
   (getf env :route))
 
+;;; TLS client certificates (#42).  TLS backends put the peer's certificate
+;;; in the env: :SSL-CLIENT-CERT (DER octets, NIL when none was sent) and
+;;; :SSL-CLIENT-VERIFIED (true when it chains to the listener's client CA).
+
+(defun env-client-cert (env)
+  "The TLS client certificate of the request ENV (DER octets), or NIL."
+  (getf env :ssl-client-cert))
+
+(defun client-cert-verified-p (env)
+  "True when the request ENV came with a client certificate the TLS layer verified."
+  (and (env-client-cert env) (getf env :ssl-client-verified) t))
+
+(defun %client-cert-problem (env)
+  "403 problem details (RFC 9457) when ENV lacks a verified client certificate."
+  (format nil "{\"type\":\"about:blank\",\"title\":\"Forbidden\",\"status\":403,~
+\"detail\":\"~A\"}"
+          (if (env-client-cert env)
+              "The client certificate was not verified."
+              "This resource needs a client certificate.")))
+
 (defun %text-response (status text &rest headers)
   (list status (list* :content-type "text/plain; charset=utf-8" headers)
         (list text)))
@@ -712,7 +745,8 @@ and :ROUTE.ROUTER (ROUTER, for URL-FOR). A mounted app gets :SCRIPT-NAME /
 :PATH-INFO for its prefix. No route: 404, wrong method: 405 + Allow, missing
 trailing slash: 308, malformed escape: 400, BAD-QUERY-STRING from the
 handler: 400. NOT-FOUND: a Clack app used for
-404 instead. ON-MATCH: called with (env match) before the handler."
+404 instead. A route or mount with :CLIENT-CERT :REQUIRED: 403
+(application/problem+json) without a verified TLS client certificate. ON-MATCH: called with (env match) before the handler."
   (lambda (env)
    (block router-app-call
     (let* ((raw (%raw-path env))
@@ -751,6 +785,11 @@ handler: 400. NOT-FOUND: a Clack app used for
                        :route.router router
                        env)))
       (when on-match (funcall on-match env match))
+      (when (and (eq (route-client-cert target) :required)
+                 (not (client-cert-verified-p env)))
+        (return-from router-app-call
+          (list 403 '(:content-type "application/problem+json")
+                (list (%client-cert-problem env)))))
       ;; QUERY-PARAMS in the handler: a bad query string is a 400 (#34).
       (handler-case
           (if (typep target 'route)

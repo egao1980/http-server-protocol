@@ -101,6 +101,11 @@
       (check-unread-body port :modes '((nil nil) (t nil) (nil t)))
       (check-unread-large-body port)))
 
+  ;; #41: the app reads the request body (Content-Length, chunked, large).
+  (deftest woo-request-body-is-readable
+    (%with-woo (port)
+      (check-echo-body port)))
+
   (deftest woo-app-connection-close-closes
     (%with-woo (port)
       (dolist (path '("/close" "/close-stream"))
@@ -200,3 +205,70 @@
 #+win32
 (deftest woo-unix-only
   (skip "Woo backend is Unix-only (libev)"))
+
+;;; #42: optional client certificate at the listener, required per route.
+
+(defun %pki (name)
+  (namestring (asdf:system-relative-pathname "http-server-backend-woo"
+                                             (format nil "tests/certs/~a" name))))
+
+(defun %tls-text (port path until &key certificate key)
+  "GET PATH over TLS, optionally with a client certificate; the reply text
+up to UNTIL (or end of file)."
+  (let ((socket (usocket:socket-connect "127.0.0.1" port
+                                        :element-type '(unsigned-byte 8) :timeout 5)))
+    (unwind-protect
+         (let ((tls (cl+ssl:make-ssl-client-stream (usocket:socket-stream socket)
+                                                   :verify nil :hostname "localhost"
+                                                   :certificate certificate :key key)))
+           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
+                                (get-request path :close t))
+                           tls)
+           (finish-output tls)
+           (let ((text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0)))
+             (handler-case
+                 (loop for byte = (read-byte tls nil)
+                       while byte
+                       do (vector-push-extend (code-char byte) text)
+                       until (search until text))
+               (error () nil))
+             (coerce text 'simple-string)))
+      (usocket:socket-close socket))))
+
+#-win32
+(deftest woo-mutual-tls-per-route
+  (let* ((r (srv:make-router))
+         (port (free-port))
+         (cert (list :certificate (%pki "client.crt") :key (%pki "client.key"))))
+    (srv:add-route r "/" (lambda (env) (declare (ignore env))
+                           '(200 (:content-type "text/plain") ("hello"))))
+    (srv:add-route r "/mtls" (lambda (env) (declare (ignore env))
+                               '(200 (:content-type "text/plain") ("hello")))
+                   :client-cert :required)
+    (srv:add-route r "/who"
+                   (lambda (env)
+                     (list 200 '(:content-type "text/plain")
+                           (list (format nil "cert=~:[none~;der~] verified=~:[no~;yes~]"
+                                         (srv:env-client-cert env)
+                                         (getf env :ssl-client-verified))))))
+    (let ((server (srv:serve (srv:router-app r) :host "127.0.0.1" :port port
+                             :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+                             :log (make-broadcast-stream)
+                             :backend (http-server-backend-woo:make-woo-backend
+                                       :ssl-client-ca (%pki "ca.crt")
+                                       :ssl-client-verify :optional))))
+      (unwind-protect
+           (progn
+             (sleep 0.3)
+             (testing "no client certificate"
+               (ok (search "hello" (%tls-text port "/" "hello")) "open route: 200")
+               (ok (search "cert=none verified=no" (%tls-text port "/who" "verified=no")))
+               (ok (search " 403" (%tls-text port "/mtls" "client certificate"))
+                   "route that needs one: 403"))
+             (testing "a client certificate from the CA"
+               (ok (search "cert=der verified=yes"
+                           (apply #'%tls-text port "/who" "verified=yes" cert))
+                   "peer certificate in the env, verified")
+               (ok (search "hello" (apply #'%tls-text port "/mtls" "hello" cert))
+                   "route that needs one: 200")))
+        (srv:stop server)))))
