@@ -63,3 +63,12 @@
 (define-condition route-not-defined (url-build-error) ()
   (:report (lambda (c s)
              (format s "No route named ~S" (url-build-error-name c)))))
+
+(define-condition bad-query-string (routing-error)
+  ((query :initarg :query :initform nil :reader bad-query-string-query)
+   (cause :initarg :cause :initform nil :reader route-error-cause))
+  (:report (lambda (c s)
+             (format s "Bad query string ~S~@[: ~A~]" (bad-query-string-query c)
+                     (route-error-cause c))))
+  (:documentation "QUERY-PARAMS: a bad percent escape or bad UTF-8.
+The router app answers 400."))

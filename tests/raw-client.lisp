@@ -6,7 +6,9 @@
   (:export #:free-port #:raw-exchange #:get-request #:+last-chunk+ #:count-of
            #:header-end #:contract-app
            #:check-streaming-ok #:check-late-abort #:check-early-500
-           #:check-empty-503 #:burst #:status-line))
+           #:check-empty-503 #:burst #:status-line
+           #:post-request #:check-unread-body #:check-unread-large-body
+           #:check-connection-close))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -20,8 +22,10 @@
 (defun %octets->string (octets)
   (map 'string #'code-char octets))
 
-(defun raw-exchange (port request &key (timeout 5) until)
+(defun raw-exchange (port request &key (timeout 5) until then-send then-when)
   "Send REQUEST (a string) on a fresh connection to PORT and read the reply.
+THEN-SEND (a string) goes out on the same connection once THEN-WHEN (a
+function of the text so far) is true.
 Stops at EOF, at TIMEOUT seconds, or when UNTIL (a function of the text
 so far) is true.  Returns (values text closed-p).
 Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
@@ -54,7 +58,14 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
                (loop while (and (bt2:thread-alive-p reader)
                                 (< (get-internal-real-time) deadline)
                                 (not (and until (funcall until (text)))))
-                     do (sleep 0.02))
+                     do (when (and then-send (funcall then-when (text)))
+                          (ignore-errors
+                           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
+                                                then-send)
+                                           stream)
+                           (finish-output stream))
+                          (setf then-send nil))
+                        (sleep 0.02))
                (values (text) closed-p)))
         (ignore-errors (usocket:socket-close sock))))))
 
@@ -92,11 +103,23 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
 /bad-vector  head, one chunk, then a simple-vector chunk
 /early       error before the head
 /bad-list    list body with a non-string element (fails before the head)
-/empty-503   explicit 503, empty body"
+/empty-503   explicit 503, empty body
+/ignore-body 200 without reading the request body
+/close       200 with Connection: close
+/close-stream  streamed 200 with Connection: close"
   (let ((path (getf env :path-info)))
     (cond
       ((string= path "/empty-503")
        '(503 (:retry-after "1") ()))
+      ((string= path "/ignore-body")
+       '(200 (:content-type "text/plain") ("ignored")))
+      ((string= path "/close")
+       '(200 (:content-type "text/plain" :connection "close") ("bye")))
+      ((string= path "/close-stream")
+       (lambda (responder)
+         (let ((w (funcall responder '(200 (:content-type "text/plain"
+                                            :connection "close")))))
+           (funcall w "bye" :close t))))
       ((string= path "/bad-list")
        '(200 (:content-type "text/plain") ("ok" 42)))
       ((string= path "/early")
@@ -150,6 +173,88 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
     (rove:ok body-start)
     (rove:ok (and body-start (= (length text) body-start))
              "body stays empty (no error page)")))
+
+;;; Unread request body and Connection: close (#35), backend-neutral.
+
+(defun %crlf () (format nil "~c~c" #\return #\linefeed))
+
+(defun post-request (path body &key chunked)
+  "POST BODY (a string) to PATH, keep-alive; Content-Length or CHUNKED."
+  (let ((crlf (%crlf)))
+    (concatenate 'string "POST " path " HTTP/1.1" crlf
+                 "Host: 127.0.0.1" crlf
+                 "Content-Type: application/json" crlf
+                 (if chunked
+                     (concatenate 'string "Transfer-Encoding: chunked" crlf crlf
+                                  (format nil "~X" (length body)) crlf body crlf
+                                  "0" crlf crlf)
+                     (concatenate 'string
+                                  (format nil "Content-Length: ~D" (length body))
+                                  crlf crlf body)))))
+
+(defun %first-reply-done-p (text)
+  "The /ignore-body reply is complete in TEXT."
+  (let ((p (search "ignored" text)))
+    (and p (or (= (length text) (+ p 7))
+               (search (format nil "0~c~c~c~c" #\return #\linefeed #\return #\linefeed)
+                       text :start2 p)))))
+
+(defun %unread-then-get (port body &key chunked pipelined)
+  "POST BODY to /ignore-body, then GET /ok on the same connection:
+PIPELINED in one write, else once the first reply is in."
+  (raw-exchange port (if pipelined
+                         (concatenate 'string
+                                      (post-request "/ignore-body" body :chunked chunked)
+                                      (get-request "/ok" :close t))
+                         (post-request "/ignore-body" body :chunked chunked))
+                :then-send (unless pipelined (get-request "/ok" :close t))
+                :then-when #'%first-reply-done-p
+                :timeout 10
+                :until (lambda (s)
+                         (let ((p (search "partial " s)))
+                           (and p (search +last-chunk+ s :start2 p))))))
+
+(defun check-unread-body (port &key (modes '((nil nil) (t nil) (nil t) (t t))))
+  "A small unread body is dropped: the next request on the connection works.
+MODES: (chunked pipelined) pairs."
+  (loop for (chunked pipelined) in modes
+        for text = (%unread-then-get port "{\"name\":\"pen\"}"
+                                     :chunked chunked :pipelined pipelined)
+        do
+      (rove:ok (eql 0 (search "HTTP/1.1 200" text))
+               (format nil "first reply 200 (chunked ~A, pipelined ~A)" chunked pipelined))
+      (rove:ok (search "ignored" text) "first body")
+      (rove:ok (= 2 (count-of "HTTP/1.1 200" text)) "second request answered 200")
+      (rove:ok (not (search " 400 " text)) "no 400 from the leftover body")))
+
+(defun check-unread-large-body (port &key (size (* 2 1024 1024)))
+  "A large unread body: the reply arrives whole; the connection is kept
+only when the body was dropped, else it says Connection: close and closes."
+  (multiple-value-bind (text closed-p)
+      (%unread-then-get port (make-string size :initial-element #\x))
+    (let ((head (subseq text 0 (or (header-end text) (length text)))))
+      (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "first reply 200")
+      (rove:ok (search "ignored" text) "first body arrives")
+      (rove:ok (not (search " 400 " text)) "no 400 from the leftover body")
+      (rove:ok (or (= 2 (count-of "HTTP/1.1 200" text))
+                   (and closed-p
+                        (search "connection: close" (string-downcase head))))
+               "second request answered, or Connection: close and closed"))))
+
+(defun check-connection-close (port path)
+  "The app's Connection: close is sent once and the connection closes:
+a next request, sent after the reply, gets no answer."
+  (multiple-value-bind (text closed-p)
+      (raw-exchange port (get-request path)
+                    :then-send (get-request "/ok" :close t)
+                    :then-when (lambda (s) (search "bye" s)))
+    (let ((head (string-downcase (subseq text 0 (or (header-end text) (length text))))))
+      (rove:ok (eql 0 (search "HTTP/1.1 200" text)) (format nil "~A: 200" path))
+      (rove:ok (search "bye" text) "body")
+      (rove:ok (= 1 (count-of "connection:" head)) "one Connection header")
+      (rove:ok (search "connection: close" head) "it says close")
+      (rove:ok (= 1 (count-of "HTTP/1.1" text)) "second request not served")
+      (rove:ok closed-p "server closes the connection"))))
 
 (defun status-line (socket timeout)
   "First 12 bytes of the reply on SOCKET, or NIL (reset, closed, timeout)."

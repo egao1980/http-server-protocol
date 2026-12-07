@@ -68,6 +68,31 @@
   '(500 (:content-type "text/plain") ("Internal Server Error"))
   "The 500 every backend sends for an app error before the head.")
 
+;;; Connection: close from the app (#35).  Woo decides keep-alive from the
+;;; request's Connection header alone: it sent "Connection: keep-alive" next
+;;; to the app's "close" and kept the connection.  Woo reads that header
+;;; after the app returns, so the wrapper sets it on the request; a
+;;; streamed body closes the socket after its last chunk.  (Woo reads the
+;;; whole request body before the app runs: nothing is left unread.)
+
+(defun %close-head-p (head)
+  (let ((value (getf (second head) :connection)))
+    (and (stringp value) (search "close" value :test #'char-equal))))
+
+(defun %note-close (env head)
+  "When HEAD says Connection: close, make Woo close after the reply."
+  (when (%close-head-p head)
+    (let ((headers (getf env :headers)))
+      (when (hash-table-p headers)
+        (setf (gethash "connection" headers) "close"))))
+  head)
+
+(defun %closing-writer (writer socket)
+  "WRITER that closes SOCKET after the last chunk."
+  (lambda (body &rest args &key close &allow-other-keys)
+    (apply writer body args)
+    (when close (%abort-socket socket))))
+
 (defun %wrap-app (app)
   (lambda (env)
     (handler-case
@@ -79,9 +104,13 @@
                       (funcall response
                                (lambda (head)
                                  (%check-response head)
+                                 (%note-close env head)
                                  (let ((writer (funcall responder head)))
                                    (setf head-sent t)
                                    (when (functionp writer)
+                                     (when (%close-head-p head)
+                                       (setf writer (%closing-writer
+                                                     writer (getf env :clack.io))))
                                      (lambda (body &rest args)
                                        (%check-chunk body)
                                        (apply writer body args))))))
@@ -91,7 +120,7 @@
                       (if head-sent
                           (%abort-socket (getf env :clack.io))
                           (funcall responder +internal-error+))))))
-              (%check-response response)))
+              (%note-close env (%check-response response))))
       ;; An app error or a bad list body before any head (#25): Woo's own
       ;; 500 has an empty body.
       (error (e)

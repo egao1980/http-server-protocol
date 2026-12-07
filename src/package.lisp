@@ -92,6 +92,10 @@
            #:router-app
            #:route-params
            #:route-param
-           #:env-route))
+           #:env-route
+           ;; query string (#34)
+           #:query-params
+           #:bad-query-string
+           #:bad-query-string-query))
 
 (in-package #:http-server-protocol)

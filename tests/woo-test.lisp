@@ -93,6 +93,19 @@
     (%with-woo (port)
       (check-empty-503 port)))
 
+  ;; #35: unread request body, Connection: close from the app.
+
+  (deftest woo-unread-body-is-dropped
+    ;; Chunked + pipelined left out: Woo drops the second request (#36).
+    (%with-woo (port)
+      (check-unread-body port :modes '((nil nil) (t nil) (nil t)))
+      (check-unread-large-body port)))
+
+  (deftest woo-app-connection-close-closes
+    (%with-woo (port)
+      (dolist (path '("/close" "/close-stream"))
+        (testing path (check-connection-close port path)))))
+
   ;; #23: TLS settings are honoured or refused, never dropped.
 
   (deftest woo-tls-half-config-refused

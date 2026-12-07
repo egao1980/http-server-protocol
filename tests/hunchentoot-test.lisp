@@ -166,3 +166,18 @@
              (ok (not (search "HANDLER-DONE" logged)) "no THROW error")
              (ok (not (search "Error when creating REQUEST" logged)))))
       (srv:stop s))))
+
+;;; #35: an unread request body must not become the next request.
+
+(deftest unread-body-is-dropped
+  (%with-streaming-server (port log)
+    (check-unread-body port)))
+
+(deftest unread-large-body-closes
+  (%with-streaming-server (port log)
+    (check-unread-large-body port)))
+
+(deftest app-connection-close-closes
+  (%with-streaming-server (port log)
+    (dolist (path '("/close" "/close-stream"))
+      (testing path (check-connection-close port path)))))

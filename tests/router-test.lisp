@@ -382,3 +382,49 @@
       (let ((text (%report (lambda () (srv:mount r "/two" b :namespace "ns")))))
         (ok (and (search "ns" text) (search "/one" text) (search "/two" text))
             "route-mount prints namespace and prefix")))))
+
+;;; Query string (#34)
+
+(deftest query-params-wire-order
+  (ok (equal '(("a" . "1") ("b" . "x y") ("a" . "2") ("c" . "") ("d" . "é&="))
+             (srv:query-params '(:query-string "a=1&b=x+y&a=2&c&d=%C3%A9%26%3D")))
+      "repeated keys kept, + is a space, UTF-8, key without =")
+  (ok (equal '(("a" . "1;b=2")) (srv:query-params '(:query-string "a=1;b=2")))
+      "; is not a separator")
+  (ok (equal '(("a" . "") ("" . "1")) (srv:query-params '(:query-string "&a=&&=1&")))
+      "empty pieces dropped")
+  (ok (null (srv:query-params '(:query-string ""))))
+  (ok (null (srv:query-params '())) "no query string")
+  (ok (equal '(("q" . "a=b")) (srv:query-params "q=a=b")) "a string works too"))
+
+(deftest query-params-malformed
+  (dolist (qs '("a=%ZZ" "a=%2" "%C3=1" "a=%FF"))
+    (testing qs
+      (ok (signals (srv:query-params (list :query-string qs)) 'srv:bad-query-string))
+      (ok (typep (handler-case (srv:query-params (list :query-string qs))
+                   (error (c) c))
+                 'srv:routing-error)
+          "a routing-error"))
+    (ok (equal '(("x" . "y"))
+               (handler-bind ((srv:bad-query-string
+                                (lambda (c) (declare (ignore c))
+                                  (invoke-restart 'use-value '(("x" . "y"))))))
+                 (srv:query-params '(:query-string "a=%ZZ"))))
+        "use-value restart")
+    (ok (search "%ZZ" (princ-to-string
+                       (handler-case (srv:query-params '(:query-string "a=%ZZ"))
+                         (error (c) c))))
+        "report names the query")))
+
+(deftest router-app-bad-query-is-400
+  (let ((r (srv:make-router)))
+    (srv:add-route r "/q" (lambda (env)
+                            (list 200 '(:content-type "text/plain")
+                                  (list (format nil "~S" (srv:query-params env)))))
+                   :name "q")
+    (let ((app (srv:router-app r)))
+      (ok (equal "((\"a\" . \"1\"))"
+                 (first (third (funcall app '(:request-method :get :path-info "/q"
+                                              :request-uri "/q?a=1" :query-string "a=1"))))))
+      (ok (eql 400 (first (funcall app '(:request-method :get :path-info "/q"
+                                         :request-uri "/q?a=%ZZ" :query-string "a=%ZZ"))))))))

@@ -72,6 +72,22 @@ The app contract (Clack) says what to send. When it fails:
 
 HTTP/2 app errors go to the server's `:log` (below).
 
+## Unread request body, Connection: close
+
+An app may answer without reading the request body (an early 413, a 404). The next request on that keep-alive connection must not start in the leftover bytes (#35).
+
+| Backend | Unread body | App's `Connection: close` |
+|---------|-------------|---------------------------|
+| Hunchentoot | up to `*unread-body-drain-limit*` (64 KiB) is read and dropped, the connection stays; a bigger rest closes it (the head says `Connection: close` when the size is known), after reading up to `*unread-body-discard-limit*` (16 MiB) so a client still sending gets the reply | sent once; the connection closes after the reply |
+| Woo | Woo reads the whole body before the app runs | sent once; the connection closes after the reply |
+| HTTP/2 | each stream frames its own body: nothing leaks | dropped (connection headers are not allowed on HTTP/2); the stream ends as usual |
+
+Known gap: on Woo a request pipelined right after a chunked body gets no reply (#36).
+
+## Query string
+
+`(query-params env)` → `(("a" . "1") ("b" . "x y") ("a" . "2"))`: the `:query-string` as an alist in wire order, repeated keys kept (#34). Pairs split on `&` (`;` is a plain character, as in Python 3.10+ `parse_qsl`), `+` is a space, escapes decode as UTF-8, a key without `=` gets `""`, empty pieces are dropped. A bad escape or bad UTF-8 signals `bad-query-string` (a `routing-error`; restart `use-value`); `router-app` answers it with 400.
+
 ## Log, backlog, worker cap
 
 `serve` / `backend-make-server` keys, same on every backend:
@@ -96,6 +112,11 @@ Worker cap. Hunchentoot runs one thread per connection. Over `max-thread-count` 
 Woo serves every connection from one libev loop: no per-connection threads, no cap. HTTP/2 runs one thread per connection with no cap.
 
 ## Changes
+
+- `http-server-protocol` 0.6.0: `query-params` and `bad-query-string`; `router-app` answers a `bad-query-string` from the handler with 400 (#34).
+- `http-server-backend-hunchentoot` 0.4.0: an unread request body no longer becomes the next request (drained up to `*unread-body-drain-limit*`, else the connection closes); the app's `Connection: close` closes the connection (#35).
+- `http-server-backend-woo` 0.5.1: the app's `Connection: close` closes the connection and is the only Connection header (#35).
+- `http-server-backend-http2` 0.5.1: HTTP/1.1 connection headers (`Connection`, `Keep-Alive`, `Transfer-Encoding`, `Upgrade`, `Proxy-Connection`) from the app are not sent (#35).
 
 - `http-server-protocol` 0.5.2: `url-build-error` reads `"abc" is not a valid value for :ID (converter int)` (0.5.1 wrote "an uuid") (#31).
 - `http-server-protocol` 0.5.1: a `router-app` under a prefix keeps per-segment decoding (#30); condition reports name the template / method, `route-mount` prints its namespace and prefix, "an int" (#31).

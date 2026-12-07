@@ -103,17 +103,19 @@
           (values cert key))
       (error () nil))))
 
-(defun %fetch (port path &key (timeout 10))
+(defun %fetch (port path &rest client-args &key (timeout 10) &allow-other-keys)
   "GET PATH over h2.  (values :ok body code headers) or (values :error condition);
 :timeout when the client hangs."
   (let* ((result nil)
+         (args (let ((a (copy-list client-args))) (remf a :timeout) a))
          (client (find-symbol "RETRIEVE-URL" :http2/client))
          (thread (bt2:make-thread
                   (lambda ()
                     (setf result
                           (handler-case
                               (multiple-value-bind (body code headers)
-                                  (funcall client (format nil "https://localhost:~D~A" port path))
+                                  (apply client (format nil "https://localhost:~D~A" port path)
+                                         args)
                                 (list :ok body code headers))
                             (error (e) (list :error e)))))
                   :name "h2 fetch"))
@@ -215,3 +217,22 @@
       (ok (search "detached server named HTTP/2 server" start-line)
           "starting line, server name included")
       (ok (search "Connected, using" text) "connection line"))))
+
+(deftest h2-unread-body-and-connection-close
+  ;; #35: streams frame their own bodies, so an unread body cannot leak.
+  ;; Connection is an HTTP/1.1 header: never sent on h2 (RFC 9113 8.2.2).
+  (%with-h2 (port)
+    (multiple-value-bind (status body code)
+        (%fetch port "/ignore-body" :method "POST" :content "{\"name\":\"pen\"}"
+                                    :content-type "application/json")
+      (ok (and (eq :ok status) (eql 200 code) (equal "ignored" body))
+          "unread body: 200"))
+    (multiple-value-bind (status body code) (%fetch port "/ok")
+      (ok (and (eq :ok status) (eql 200 code) (equal "partial done" body))
+          "server keeps serving"))
+    (dolist (path '("/close" "/close-stream"))
+      (testing path
+        (multiple-value-bind (status body code headers) (%fetch port path)
+          (ok (and (eq :ok status) (eql 200 code) (equal "bye" body)))
+          (ok (not (assoc "connection" headers :test #'string-equal))
+              "no Connection header on h2"))))))

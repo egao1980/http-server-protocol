@@ -600,6 +600,42 @@ query string. Signals ROUTE-NOT-DEFINED / URL-BUILD-ERROR, with USE-VALUE."
       :report "Return a value instead of the URL."
       value)))
 
+;;; Query string (#34)
+
+(defun %split-on (char string)
+  (loop with start = 0
+        for pos = (position char string :start start)
+        collect (subseq string start pos)
+        while pos
+        do (setf start (1+ pos))))
+
+(defun query-params (env-or-string)
+  "Query string of a Clack ENV (its :QUERY-STRING), or a string, as an
+alist of (key . value) strings in wire order; repeated keys are kept.
+Pairs split on & (not ;), + is a space, escapes decode as UTF-8, a key
+without = gets \"\", empty pieces are dropped.  A bad escape or bad UTF-8
+signals BAD-QUERY-STRING (the router app answers 400); restart USE-VALUE
+returns a given alist."
+  (let ((query (if (stringp env-or-string)
+                   env-or-string
+                   (getf env-or-string :query-string))))
+    (restart-case
+        (handler-case
+            (loop for piece in (and query (%split-on #\& query))
+                  for eq = (position #\= piece)
+                  unless (zerop (length piece))
+                    collect (cons (encoding-protocol:percent-decode
+                                   (subseq piece 0 eq) :plus-as-space t)
+                                  (if eq
+                                      (encoding-protocol:percent-decode
+                                       (subseq piece (1+ eq)) :plus-as-space t)
+                                      "")))
+          (encoding-protocol:encoding-error (c)
+            (error 'bad-query-string :query query :cause c)))
+      (use-value (alist)
+        :report "Return an alist instead of the query params."
+        alist))))
+
 ;;; Clack app
 
 (defun %uri-path (uri)
@@ -674,7 +710,8 @@ inside its segment there too.  NIL when they do not line up."
 :ROUTE (route), :ROUTE.TEMPLATE (full template string), :ROUTE.PARAMS (plist)
 and :ROUTE.ROUTER (ROUTER, for URL-FOR). A mounted app gets :SCRIPT-NAME /
 :PATH-INFO for its prefix. No route: 404, wrong method: 405 + Allow, missing
-trailing slash: 308, malformed escape: 400. NOT-FOUND: a Clack app used for
+trailing slash: 308, malformed escape: 400, BAD-QUERY-STRING from the
+handler: 400. NOT-FOUND: a Clack app used for
 404 instead. ON-MATCH: called with (env match) before the handler."
   (lambda (env)
    (block router-app-call
@@ -714,11 +751,15 @@ trailing slash: 308, malformed escape: 400. NOT-FOUND: a Clack app used for
                        :route.router router
                        env)))
       (when on-match (funcall on-match env match))
-      (if (typep target 'route)
-          (funcall (route-handler target) env)
-          (funcall (mount-target target)
-                   (list* :script-name (concatenate 'string
-                                                    (or (getf env :script-name) "")
-                                                    (match-script-name match))
-                          :path-info (match-path-info match)
-                          env)))))))
+      ;; QUERY-PARAMS in the handler: a bad query string is a 400 (#34).
+      (handler-case
+          (if (typep target 'route)
+              (funcall (route-handler target) env)
+              (funcall (mount-target target)
+                       (list* :script-name (concatenate 'string
+                                                        (or (getf env :script-name) "")
+                                                        (match-script-name match))
+                              :path-info (match-path-info match)
+                              env)))
+        (bad-query-string ()
+          (%text-response 400 "Bad Request")))))))
