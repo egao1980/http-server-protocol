@@ -51,7 +51,8 @@
   (%with-streaming-server (port log)
     (check-early-500 port "/bad-list")
     (sleep 0.1)
-    (ok (= 1 (count-of "42" (get-output-stream-string log))) "error logged once")))
+    ;; not "42" alone: the log timestamp may hold it (#40)
+    (ok (= 1 (count-of "is not of type" (get-output-stream-string log))) "error logged once")))
 
 (deftest empty-503-keeps-empty-body
   (%with-streaming-server (port log)
