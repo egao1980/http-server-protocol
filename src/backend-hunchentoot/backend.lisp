@@ -47,7 +47,56 @@ MAX-THREAD-COUNT."
 ;;; connection with no last chunk.  An empty body stays empty.
 
 (defclass stack-acceptor-mixin () ()
+  (:default-initargs :request-class 'stack-request)
   (:documentation "Clack acceptor with http-server-protocol error rules."))
+
+;;; Bad percent escapes (http-server-protocol#29).
+;;; Hunchentoot's REQUEST init URL-decodes the path and the query.  A bad
+;;; escape ("%ZZ", "a%2") throws to HANDLER-DONE outside any catch: an
+;;; ERROR log line, then Hunchentoot's own HTML 400 without the app.
+;;; Here the init sees the URI with each bad "%" escaped as "%25"; then the
+;;; raw URI and query go back in.  The app gets the raw :REQUEST-URI and
+;;; decides (the router answers 400).
+
+(defclass stack-request (hunchentoot:request) ()
+  (:documentation "Hunchentoot request that keeps bad percent escapes for the app."))
+
+(defun %hex-run-p (string start n)
+  (and (<= (+ start n) (length string))
+       (loop for i from start below (+ start n)
+             always (digit-char-p (char string i) 16))))
+
+(defun %escape-bad-percents (uri)
+  "URI with every % that does not start an escape Hunchentoot can decode
+(%XX, %uXXXX) written as %25.  URI itself when there is none."
+  (flet ((bad-at-p (i)
+           (not (or (%hex-run-p uri (1+ i) 2)
+                    (and (< (1+ i) (length uri))
+                         (char= (char uri (1+ i)) #\u)
+                         (%hex-run-p uri (+ i 2) 4))))))
+    (if (loop for i from 0 below (length uri)
+              never (and (char= (char uri i) #\%) (bad-at-p i)))
+        uri
+        (with-output-to-string (out)
+          (loop for i from 0 below (length uri)
+                for ch = (char uri i)
+                do (if (and (char= ch #\%) (bad-at-p i))
+                       (write-string "%25" out)
+                       (write-char ch out)))))))
+
+(defmethod initialize-instance :around ((request stack-request)
+                                        &rest args &key uri &allow-other-keys)
+  (let ((safe (and (stringp uri) (%escape-bad-percents uri))))
+    (if (or (null safe) (eq safe uri))
+        (call-next-method)
+        (progn
+          (apply #'call-next-method request :uri safe args)
+          (setf (slot-value request 'hunchentoot::uri) uri)
+          (let ((q (position #\? uri)))
+            (when q
+              (setf (slot-value request 'hunchentoot::query-string)
+                    (subseq uri (1+ q)))))
+          request))))
 
 (defclass stack-acceptor (stack-acceptor-mixin clack.handler.hunchentoot::clack-acceptor) ())
 

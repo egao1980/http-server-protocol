@@ -275,7 +275,7 @@
                                              '(404 () ("custom"))))))
     (srv:add-route r "/a b" (%named "space") :name "space")
     (ok (equal (third (funcall app (%env :get "/zzz"))) '("custom")))
-    ;; under a script-name: decoded :path-info is used
+    ;; under a script-name: the raw rest of :request-uri
     (ok (= 200 (first (funcall app (list :request-method :get :script-name "/app"
                                          :path-info "/a b" :request-uri "/app/a%20b")))))))
 
@@ -327,3 +327,52 @@
              (ok (search "308" reply))
              (ok (search "/users/" reply))))
       (srv:stop server))))
+
+;;; #30: a router app mounted as a plain app keeps the %2F rule
+
+(deftest router-app-under-prefix-keeps-raw-segments
+  (let* ((legacy (srv:make-router))
+         (top (srv:make-router))
+         (app (srv:router-app top)))
+    (srv:add-route legacy "/n/{name}" (%named "n") :name "n")
+    (srv:mount top "/legacy" (srv:router-app legacy))
+    (srv:mount top "/p/{x}" (srv:router-app legacy))
+    (ok (equal (third (funcall app (%env :get "/legacy/n/a%2Fb")))
+               '("n (:NAME \"a/b\")"))
+        "%2F stays in its segment under a prefix")
+    (ok (equal (third (funcall app (%env :get "/p/x%2Fy/n/a%2Fb")))
+               '("n (:NAME \"a/b\")"))
+        "a prefix holding %2F too")
+    (ok (= 400 (first (funcall (srv:router-app legacy)
+                               (list :request-method :get :script-name "/legacy"
+                                     :path-info "/n/%ZZ"
+                                     :request-uri "/legacy/n/%ZZ"))))
+        "bad escape under a prefix → 400")
+    (ok (= 200 (first (funcall (srv:router-app legacy)
+                               (list :request-method :get :script-name "/other"
+                                     :path-info "/n/a"
+                                     :request-uri "/legacy/n/x%2Fy"))))
+        "request-uri not under script-name: decoded path-info")))
+
+;;; #31: condition reports
+
+(defun %report (thunk)
+  (handler-case (progn (funcall thunk) nil)
+    (error (c) (princ-to-string c))))
+
+(deftest condition-reports
+  (let ((r (%sample-router)))
+    (ok (search "\"/a/{x:nope}\""
+                (%report (lambda () (srv:parse-route-template "/a/{x:nope}"))))
+        "unknown converter names the template")
+    (ok (search "GET /users/%ZZ"
+                (%report (lambda () (srv:match-route r :get "/users/%ZZ"))))
+        "bad path names the method")
+    (ok (search "an int value"
+                (%report (lambda () (srv:url-for r "user" :id "abc"))))
+        "article")
+    (let ((a (srv:make-router)) (b (srv:make-router)))
+      (srv:mount r "/one" a :namespace "ns")
+      (let ((text (%report (lambda () (srv:mount r "/two" b :namespace "ns")))))
+        (ok (and (search "ns" text) (search "/one" text) (search "/two" text))
+            "route-mount prints namespace and prefix")))))

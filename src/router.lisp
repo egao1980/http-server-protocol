@@ -174,7 +174,12 @@
             (make-instance 'route-parameter
                            :name name
                            :key (intern (string-upcase name) :keyword)
-                           :converter (find-route-converter conv))))
+                           :converter
+                           (or (find-route-converter conv nil)
+                               (error 'route-template-error
+                                      :template template
+                                      :message (format nil "unknown route converter ~S"
+                                                       conv))))))
          ((or (find #\{ seg) (find #\} seg))
           (error 'route-template-error
                  :template template
@@ -223,6 +228,10 @@
    (target :initarg :target :reader mount-target
            :documentation "A ROUTER, or a Clack app that gets the rest of the path."))
   (:documentation "A sub-router or app under a path prefix."))
+
+(defmethod print-object ((m route-mount) stream)
+  (print-unreadable-object (m stream :type t)
+    (format stream "~@[~A: ~]~A" (mount-namespace m) (mount-prefix m))))
 
 (defstruct (%node (:constructor %make-node))
   (static (make-hash-table :test 'equal))
@@ -382,16 +391,18 @@ for every route, mounted sub-routers included, in definition order."
   (print-unreadable-object (m stream :type t)
     (format stream "~A ~S" (match-template m) (match-params m))))
 
-(defun %path-segments (path decode)
-  "Raw PATH → list of segments (\"/\" → (\"\")). DECODE: percent-decode each."
+(defun %path-segments (path decode &optional method)
+  "Raw PATH → list of segments (\"/\" → (\"\")). DECODE: percent-decode each.
+METHOD: only for the ROUTE-BAD-PATH report."
   (let ((path (if (zerop (length path)) "/" path)))
     (unless (char= (char path 0) #\/)
-      (error 'route-bad-path :path path :message "a path starts with /"))
+      (error 'route-bad-path :path path :method method
+                             :message "a path starts with /"))
     (let ((raw (%split (subseq path 1) #\/)))
       (if decode
           (handler-case (mapcar #'encoding-protocol:percent-decode raw)
             (encoding-protocol:encoding-error (c)
-              (error 'route-bad-path :path path :cause c
+              (error 'route-bad-path :path path :method method :cause c
                                      :message (format nil "~A" c))))
           raw))))
 
@@ -488,7 +499,7 @@ Signals ROUTE-NOT-FOUND, ROUTE-METHOD-NOT-ALLOWED (with the allowed methods),
 ROUTE-REDIRECT (PATH without its trailing slash), ROUTE-BAD-PATH; each with a
 USE-VALUE restart (return the supplied value instead)."
   (restart-case
-      (let ((segs (%path-segments path decode)))
+      (let ((segs (%path-segments path decode method)))
         (multiple-value-bind (match allowed any) (%find-match router method segs)
           (cond
             (match match)
@@ -536,8 +547,13 @@ USE-VALUE restart (return the supplied value instead)."
                         (unless (and text (nth-value 1 (parse-route-value conv text)))
                           (error 'url-build-error
                                  :name name
-                                 :message (format nil "~S is not a ~A value for ~S"
-                                                  (second cell) (converter-name conv) key)))
+                                 :message (format nil "~S is not ~A ~A value for ~S"
+                                                  (second cell)
+                                                  (if (find (char (converter-name conv) 0)
+                                                            "aeiouAEIOU")
+                                                      "an"
+                                                      "a")
+                                                  (converter-name conv) key)))
                         (%encode-segment text (typep conv 'path-converter))))))
               segments))
      used)))
@@ -591,20 +607,57 @@ query string. Signals ROUTE-NOT-DEFINED / URL-BUILD-ERROR, with USE-VALUE."
 
 ;;; Clack app
 
+(defun %uri-path (uri)
+  "Raw path of URI (origin- or absolute-form), or NIL."
+  (let* ((q (position #\? uri))
+         (path (subseq uri 0 q)))
+    ;; absolute-form "http://host/path"
+    (let ((scheme (search "://" path)))
+      (when scheme
+        (let ((slash (position #\/ path :start (+ scheme 3))))
+          (setf path (if slash (subseq path slash) "/")))))
+    (and (plusp (length path)) (char= (char path 0) #\/) path)))
+
+(defun %decode-or-nil (string)
+  (handler-case (encoding-protocol:percent-decode string)
+    (encoding-protocol:encoding-error () nil)))
+
+(defun %strip-script-name (path script path-info)
+  "The raw rest of PATH after the raw segments that decode to SCRIPT, or NIL.
+NIL too when the decoded rest is not PATH-INFO (a middleware rewrote it)."
+  (let ((pos 0) (decoded ""))
+    (loop
+      (when (string= decoded script)
+        (let* ((rest (subseq path pos))
+               (rest-decoded (%decode-or-nil rest)))
+          (return
+            (and (or (zerop (length rest)) (char= (char rest 0) #\/))
+                 ;; a bad escape in the rest: keep the raw path, the
+                 ;; router answers 400
+                 (or (null rest-decoded) (null path-info)
+                     (string= rest-decoded path-info))
+                 rest))))
+      (when (or (>= pos (length path))
+                (> (length decoded) (length script)))
+        (return nil))
+      ;; one more raw segment "/seg"
+      (let* ((end (or (position #\/ path :start (1+ pos)) (length path)))
+             (seg (%decode-or-nil (subseq path pos end))))
+        (unless seg (return nil))
+        (setf decoded (concatenate 'string decoded seg)
+              pos end)))))
+
 (defun %raw-path (env)
-  "Raw percent-encoded path from :REQUEST-URI when the router sits at the root
-(:SCRIPT-NAME empty), else NIL."
+  "Raw percent-encoded path for the router from :REQUEST-URI, or NIL.
+Under a :SCRIPT-NAME (a mount): the raw segments past it, so %2F stays
+inside its segment there too.  NIL when they do not line up."
   (let ((uri (getf env :request-uri))
-        (script (getf env :script-name)))
-    (when (and (stringp uri) (or (null script) (string= script "")))
-      (let* ((q (position #\? uri))
-             (path (subseq uri 0 q)))
-        ;; absolute-form "http://host/path"
-        (let ((scheme (search "://" path)))
-          (when scheme
-            (let ((slash (position #\/ path :start (+ scheme 3))))
-              (setf path (if slash (subseq path slash) "/")))))
-        (and (plusp (length path)) (char= (char path 0) #\/) path)))))
+        (script (or (getf env :script-name) "")))
+    (let ((path (and (stringp uri) (%uri-path uri))))
+      (cond ((null path) nil)
+            ((string= script "") path)
+            (t (let ((rest (%strip-script-name path script (getf env :path-info))))
+                 (and rest (if (string= rest "") "/" rest))))))))
 
 (defun route-params (env)
   "Params plist of the matched route (router app env)."
