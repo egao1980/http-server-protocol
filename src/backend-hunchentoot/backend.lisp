@@ -114,17 +114,109 @@ Hunchentoot's cleanup closes the stream with :ABORT T, so a chunked body
 gets no last chunk and a Content-Length body stays short."
   (throw '%abort-connection nil))
 
+;;; Unread request body, Connection: close (#35).
+;;; Hunchentoot reads the next request where the app stopped reading: an
+;;; unread body parses as a bad request (400, close).  It also keeps the
+;;; connection open when the app says Connection: close.  Here, after each
+;;; response:
+;;; - a rest up to *UNREAD-BODY-DRAIN-LIMIT* is read and dropped; the
+;;;   connection stays open;
+;;; - a bigger rest, or Connection: close from the app, closes it.  When
+;;;   the rest is known before the head, the head says Connection: close.
+;;;   Up to *UNREAD-BODY-DISCARD-LIMIT* of a Content-Length rest is read
+;;;   first, so a client still sending gets the reply, not a reset.
+
+(defvar *unread-body-drain-limit* (* 64 1024)
+  "Unread request body octets dropped to keep the connection open.")
+
+(defvar *unread-body-discard-limit* (* 16 1024 1024)
+  "Unread Content-Length body octets read before closing the connection.")
+
+(defstruct (%exchange (:constructor %make-exchange (body length chunked)))
+  body length chunked (close nil))
+
+(defvar *%exchange* nil "The request being answered on this connection.")
+
+(defun %known-rest (exchange)
+  "Unread body octets: an integer, or NIL when unknown (chunked)."
+  (let ((body (%exchange-body exchange))
+        (length (%exchange-length exchange)))
+    (cond ((null body) 0)
+          (length (max 0 (- length (flex:flexi-stream-position body))))
+          ((%exchange-chunked exchange) nil)
+          (t 0))))
+
+(defun %close-token-p (value)
+  (and (stringp value) (search "close" value :test #'char-equal)))
+
+(defun %settle-head ()
+  "Before the head: note the app's Connection: close; announce one for a
+rest over the drain limit."
+  (let ((exchange *%exchange*))
+    (when exchange
+      (when (%close-token-p (hunchentoot:header-out :connection))
+        (setf (%exchange-close exchange) t))
+      (let ((rest (%known-rest exchange)))
+        (when (and rest (> rest *unread-body-drain-limit*))
+          (setf (%exchange-close exchange) t
+                (hunchentoot:header-out :connection) "close"))))))
+
+(defun %drop-octets (stream count)
+  "Read and drop up to COUNT octets of STREAM.  True when it ended first."
+  (let ((buffer (make-array (min count 8192) :element-type '(unsigned-byte 8))))
+    (loop while (plusp count)
+          do (let* ((want (min count (length buffer)))
+                    (got (read-sequence buffer stream :end want)))
+               (decf count got)
+               (when (< got want) (return-from %drop-octets t))))
+    nil))
+
+(defun %drain-p (exchange)
+  "Drop a small rest of EXCHANGE's body.  True when the connection may stay."
+  (let ((body (%exchange-body exchange))
+        (rest (%known-rest exchange)))
+    (handler-case
+        (cond ((null rest)
+               (%drop-octets body (1+ *unread-body-drain-limit*)))
+              ((> rest *unread-body-drain-limit*) nil)
+              (t (%drop-octets body rest) t))
+      (error () nil))))
+
+(defmethod hunchentoot:reset-connection-stream :around
+    ((acceptor stack-acceptor-mixin) stream)
+  (declare (ignore stream))
+  (let ((exchange *%exchange*))
+    (setf *%exchange* nil)
+    (if (or (null exchange) (not hunchentoot::*close-hunchentoot-stream*))
+        (call-next-method)
+        (let ((close (or (%exchange-close exchange)
+                         hunchentoot::*finish-processing-socket*
+                         (not (%drain-p exchange))))
+              (socket-stream (call-next-method)))
+          (when close
+            (setf hunchentoot::*finish-processing-socket* t)
+            (let ((rest (%known-rest exchange)))
+              (when (and rest (plusp rest))
+                (ignore-errors
+                 (%drop-octets socket-stream
+                               (min rest *unread-body-discard-limit*))))))
+          socket-stream))))
+
 (defmethod hunchentoot:process-connection :around
     ((acceptor stack-acceptor-mixin) socket)
   (declare (ignore socket))
-  (catch '%abort-connection
-    (call-next-method)))
+  (let ((*%exchange* nil))
+    (catch '%abort-connection
+      (call-next-method))))
 
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
   (let ((app (clack.handler.hunchentoot::acceptor-app acceptor))
         (env (clack.handler.hunchentoot::acceptor-handle-request acceptor request))
         (hunchentoot:*catch-errors-p* nil))
+    (setf *%exchange* (%make-exchange (getf env :raw-body)
+                                      (getf env :content-length)
+                                      (hunchentoot::input-chunking-p)))
     (flet ((respond ()
              (%handle-response (funcall app env))
              ;; Nothing sent (empty body): an empty string keeps Hunchentoot
@@ -143,6 +235,7 @@ gets no last chunk and a Content-Length body stays short."
                     (progn
                       (setf (hunchentoot:return-code*) hunchentoot:+http-internal-server-error+
                             (hunchentoot:content-type*) "text/plain")
+                      (%settle-head)
                       "Internal Server Error")))))))))
 
 ;;; Response writing (#18).  Clack's HANDLE-RESPONSE wraps its writes in
@@ -173,7 +266,8 @@ gets no last chunk and a Content-Length body stays short."
              ((hunchentoot:header-out k)
               (setf (hunchentoot:header-out k)
                     (format nil "~A, ~A" (hunchentoot:header-out k) v)))
-             (t (setf (hunchentoot:header-out k) v)))))
+             (t (setf (hunchentoot:header-out k) v))))
+  (%settle-head))
 
 (defun %streaming-writer (out)
   (lambda (body &key (start 0) end close)

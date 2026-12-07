@@ -214,12 +214,18 @@
       (unless (stringp chunk)
         (error 'type-error :datum chunk :expected-type 'string)))))
 
+(defparameter +connection-headers+
+  '("connection" "keep-alive" "proxy-connection" "transfer-encoding" "upgrade")
+  "HTTP/1.1 connection headers: never sent on HTTP/2 (RFC 9113 8.2.2).
+An app's Connection: close (#35) is dropped; the stream ends as usual.")
+
 (defun %header-list (status headers)
   (cons (list :status (format nil "~D" status))
         (loop for (key value) on headers by #'cddr
-              collect (list (string-downcase
-                             (if (symbolp key) (symbol-name key) (string key)))
-                            (princ-to-string value)))))
+              for name = (string-downcase
+                          (if (symbolp key) (symbol-name key) (string key)))
+              unless (member name +connection-headers+ :test #'string=)
+                collect (list name (princ-to-string value)))))
 
 (defun %send-status-headers (stream status headers &key end-stream)
   (funcall (%h2-sym "SEND-HEADERS" :http2/core)
