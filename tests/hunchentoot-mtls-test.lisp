@@ -45,6 +45,9 @@
   '(200 (:content-type "text/plain") ("hello")))
 
 (deftest mutual-tls-client-ca
+  ;; the cl+ssl test client over a usocket stream reads nothing on Windows
+  #+windows (skip "TLS test client: Windows")
+  #-windows
   (let* ((port (free-port))
          (server (srv:serve #'%hello
                             :port port :log (make-broadcast-stream)
@@ -61,6 +64,7 @@
              (ok (not (search "hello" (handler-case (%tls-get port)
                                         (error () "")))))))
       (srv:stop server)))
+  #-windows
   (testing "without :ssl-client-ca no certificate is asked for"
     (let* ((port (free-port))
            (server (srv:serve #'%hello :port port :log (make-broadcast-stream)
