@@ -368,9 +368,15 @@
     (ok (search "GET /users/%ZZ"
                 (%report (lambda () (srv:match-route r :get "/users/%ZZ"))))
         "bad path names the method")
-    (ok (search "an int value"
+    (ok (search "\"abc\" is not a valid value for :ID (converter int)"
                 (%report (lambda () (srv:url-for r "user" :id "abc"))))
-        "article")
+        "wording")
+    (ok (search "not a valid value for :U (converter uuid)"
+                (%report (lambda ()
+                           (let ((r2 (srv:make-router)))
+                             (srv:add-route r2 "/i/{u:uuid}" (%named "i") :name "i")
+                             (srv:url-for r2 "i" :u "xyz")))))
+        "no article to get wrong")
     (let ((a (srv:make-router)) (b (srv:make-router)))
       (srv:mount r "/one" a :namespace "ns")
       (let ((text (%report (lambda () (srv:mount r "/two" b :namespace "ns")))))
