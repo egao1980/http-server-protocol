@@ -1,9 +1,9 @@
 (defsystem "http-server-protocol"
-  :version "0.4.0"
-  :description "CLOS HTTP server protocol for cl-stack (Clack app contract)"
+  :version "0.5.0"
+  :description "CLOS HTTP server protocol for cl-stack (Clack app contract, named routes)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("bordeaux-threads")
+  :depends-on ("bordeaux-threads" (:version "encoding-protocol" "0.3.0"))
   :properties
   (:cl-repo
    (:ci (:with ("http-server-backend-hunchentoot" "rove" "usocket")
@@ -12,7 +12,8 @@
   :pathname "src"
   :components ((:file "package")
                (:file "conditions")
-               (:file "protocol"))
+               (:file "protocol")
+               (:file "router"))
   :in-order-to ((test-op (test-op "http-server-protocol/tests"))))
 
 (defsystem "http-server-protocol/tests"
@@ -27,6 +28,8 @@
   :components ((:file "raw-client")
                (:file "package")
                (:file "protocol-test")
+               (:file "router-test")
+               (:file "werkzeug-parity-test")
                (:file "hunchentoot-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
