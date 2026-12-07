@@ -97,6 +97,7 @@ Woo serves every connection from one libev loop: no per-connection threads, no c
 
 ## Changes
 
+- `http-server-protocol` 0.5.2: `url-build-error` reads `"abc" is not a valid value for :ID (converter int)` (0.5.1 wrote "an uuid") (#31).
 - `http-server-protocol` 0.5.1: a `router-app` under a prefix keeps per-segment decoding (#30); condition reports name the template / method, `route-mount` prints its namespace and prefix, "an int" (#31).
 - `http-server-backend-hunchentoot` 0.3.1: a bad percent escape in the path or query reaches the app with the raw `:request-uri` (the router answers 400); no more Hunchentoot HTML 400 and HANDLER-DONE log line (#29).
 - `http-server-protocol` 0.5.0: named routes: `make-router`, `add-route`, `mount`, `match-route`, `url-for`, `router-app`, `map-routes`, typed converters, Werkzeug parity tests (#15). Depends on encoding-protocol (percent-encoding).

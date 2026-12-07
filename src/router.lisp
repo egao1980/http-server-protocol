@@ -547,13 +547,8 @@ USE-VALUE restart (return the supplied value instead)."
                         (unless (and text (nth-value 1 (parse-route-value conv text)))
                           (error 'url-build-error
                                  :name name
-                                 :message (format nil "~S is not ~A ~A value for ~S"
-                                                  (second cell)
-                                                  (if (find (char (converter-name conv) 0)
-                                                            "aeiouAEIOU")
-                                                      "an"
-                                                      "a")
-                                                  (converter-name conv) key)))
+                                 :message (format nil "~S is not a valid value for ~S (converter ~A)"
+                                                  (second cell) key (converter-name conv))))
                         (%encode-segment text (typep conv 'path-converter))))))
               segments))
      used)))
