@@ -48,7 +48,7 @@ A router is a Clack app built from method + path templates (0.5.0, #15).
 - Trailing slash: a route `/users/` answers `/users` with a 308 to `/users/`. A route `/about` does not answer `/about/` (404).
 - Percent-encoding: segments are split on the raw path (`:request-uri`), then decoded one by one (encoding-protocol), so `%2F` stays inside its segment. Werkzeug decodes first; it is the one difference from its matcher. `url-for` encodes each segment.
 - `router-app` responses: 404, 405 with `Allow`, 308 with `Location` (query kept), 400 for a bad escape. `:not-found` swaps the 404 app; `:on-match` is called with `(env match)` before the handler (for example to set the middleware `:route` request property to `match-template`).
-- The handler's env gets `:route`, `:route.template`, `:route.params`, `:route.router`. A mounted Clack app gets `:script-name` / `:path-info` for its prefix.
+- The handler's env gets `:route`, `:route.template`, `:route.params`, `:route.router`. A mounted Clack app gets `:script-name` / `:path-info` for its prefix. A `router-app` under a prefix drops the raw segments of `:script-name` from `:request-uri`, so `%2F` stays inside its segment there too; it falls back to `:path-info` when the two do not line up.
 - `map-routes` walks every route with its full template and qualified name; `route-properties` is a free plist for layers above (OpenAPI).
 - Errors: `routing-error` (`route-not-found`, `route-method-not-allowed`, `route-redirect`, `route-bad-path`), `route-conflict` (duplicate name, or same path shape with an overlapping method; restart `replace-route`), `route-template-error`, `url-build-error` / `route-not-defined`. `match-route` and `url-for` offer `use-value`.
 - Precedence is the fixed per-segment order above, the same for every route table. It has no layered or configurable rules, so it stays a trie walk outside the logic family. Access rules per route belong in middleware on policy-protocol.
@@ -97,6 +97,8 @@ Woo serves every connection from one libev loop: no per-connection threads, no c
 
 ## Changes
 
+- `http-server-protocol` 0.5.1: a `router-app` under a prefix keeps per-segment decoding (#30); condition reports name the template / method, `route-mount` prints its namespace and prefix, "an int" (#31).
+- `http-server-backend-hunchentoot` 0.3.1: a bad percent escape in the path or query reaches the app with the raw `:request-uri` (the router answers 400); no more Hunchentoot HTML 400 and HANDLER-DONE log line (#29).
 - `http-server-protocol` 0.5.0: named routes: `make-router`, `add-route`, `mount`, `match-route`, `url-for`, `router-app`, `map-routes`, typed converters, Werkzeug parity tests (#15). Depends on encoding-protocol (percent-encoding).
 - `http-server-protocol` 0.4.0: `:log` on `serve` / `backend-make-server`, `server-log` (#25). Backends need it: hunchentoot 0.3.0, woo 0.5.0, http2 0.5.0.
 - `http-server-backend-hunchentoot` 0.3.0: `:backlog` → `:listen-backlog`; worker cap on `make-hunchentoot-backend` (#26).

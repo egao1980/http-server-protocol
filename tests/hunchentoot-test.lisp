@@ -127,3 +127,42 @@
                "third connection, over the cap → 503"))
       (dolist (socket sockets) (ignore-errors (usocket:socket-close socket)))
       (srv:stop s))))
+
+;;; #29: a bad percent escape reaches the app (raw :request-uri).
+
+(defun %escape-app ()
+  (let ((r (srv:make-router)))
+    (srv:add-route r "/users/{name}"
+                   (lambda (env) (list 200 '(:content-type "text/plain")
+                                       (list (srv:route-param env :name))))
+                   :name "user")
+    (srv:add-route r "/q"
+                   (lambda (env)
+                     (list 200 '(:content-type "text/plain")
+                           (list (format nil "~A|~A" (getf env :request-uri)
+                                         (getf env :query-string)))))
+                   :name "q")
+    (srv:router-app r)))
+
+(deftest bad-escape-reaches-the-app
+  (let* ((log (make-string-output-stream))
+         (port (free-port))
+         (s (srv:serve (%escape-app) :host "127.0.0.1" :port port :log log)))
+    (unwind-protect
+         (progn
+           (sleep 0.1)
+           (dolist (path '("/users/%ZZ" "/users/abc%2" "/users/%"))
+             (testing path
+               (let ((reply (raw-exchange port (get-request path :close t))))
+                 (ok (search "HTTP/1.1 400" reply))
+                 (ok (search "text/plain" reply) "the router's 400"))))
+           (let ((reply (raw-exchange port (get-request "/q?x=%ZZ&y=1" :close t))))
+             (ok (search "HTTP/1.1 200" reply))
+             (ok (search "/q?x=%ZZ&y=1|x=%ZZ&y=1" reply) "raw uri and query"))
+           (let ((reply (raw-exchange port (get-request "/users/a%20b" :close t))))
+             (ok (search "a b" reply) "good escapes still decode"))
+           (sleep 0.1)
+           (let ((logged (get-output-stream-string log)))
+             (ok (not (search "HANDLER-DONE" logged)) "no THROW error")
+             (ok (not (search "Error when creating REQUEST" logged)))))
+      (srv:stop s))))
