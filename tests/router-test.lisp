@@ -428,3 +428,40 @@
                                               :request-uri "/q?a=1" :query-string "a=1"))))))
       (ok (eql 400 (first (funcall app '(:request-method :get :path-info "/q"
                                          :request-uri "/q?a=%ZZ" :query-string "a=%ZZ"))))))))
+
+;;; Per-route client certificates (#42).  Backends put :SSL-CLIENT-CERT (DER)
+;;; and :SSL-CLIENT-VERIFIED in the env; the router answers 403 when a route
+;;; needs a verified client certificate and the request has none.
+
+(deftest router-client-cert-per-route
+  (let* ((r (srv:make-router))
+         (app (srv:router-app r))
+         (der (make-array 3 :element-type '(unsigned-byte 8) :initial-contents '(48 1 2))))
+    (srv:add-route r "/open" (%named "open"))
+    (srv:add-route r "/mtls" (%named "mtls") :client-cert :required)
+    (srv:mount r "/mtls-app" (%named "mtls-app") :client-cert :required)
+    (flet ((call (path &rest keys)
+             (funcall app (list* :request-method :get :path-info path keys))))
+      (ok (= 200 (first (call "/open"))) "open route: no certificate needed")
+      (destructuring-bind (status headers body) (call "/mtls")
+        (ok (= 403 status) "no certificate: 403")
+        (ok (equal "application/problem+json" (getf headers :content-type)))
+        (ok (search "\"status\":403" (first body)) "problem details")
+        (ok (search "needs a client certificate" (first body))))
+      (destructuring-bind (status headers body)
+          (call "/mtls" :ssl-client-cert der :ssl-client-verified nil)
+        (declare (ignore headers))
+        (ok (= 403 status) "unverified certificate: 403")
+        (ok (search "not verified" (first body))))
+      (ok (= 200 (first (call "/mtls" :ssl-client-cert der :ssl-client-verified t)))
+          "verified certificate: the handler runs")
+      (ok (= 403 (first (call "/mtls-app/x"))) "mount: 403 without one")
+      (ok (= 200 (first (call "/mtls-app/x" :ssl-client-cert der :ssl-client-verified t)))
+          "mount: verified")
+      (ok (eq :required (srv:route-client-cert (srv:match-route-object
+                                                 (srv:match-route r :get "/mtls")))))
+      (ok (srv:client-cert-verified-p (list :ssl-client-cert der :ssl-client-verified t)))
+      (ng (srv:client-cert-verified-p (list :ssl-client-verified t)) "no DER: not verified")
+      (ok (equalp der (srv:env-client-cert (list :ssl-client-cert der)))))
+    (ok (signals (srv:add-route r "/bad" (%named "bad") :client-cert :maybe)
+                 'type-error))))

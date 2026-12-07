@@ -1,5 +1,5 @@
 (defsystem "http-server-protocol"
-  :version "0.6.0"
+  :version "0.7.0"
   :description "CLOS HTTP server protocol for cl-stack (Clack app contract, named routes)"
   :author "egao1980"
   :license "MIT"

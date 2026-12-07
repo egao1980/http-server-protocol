@@ -111,18 +111,36 @@ Worker cap. Hunchentoot runs one thread per connection. Over `max-thread-count` 
 
 Woo serves every connection from one libev loop: no per-connection threads, no cap. HTTP/2 runs one thread per connection with no cap.
 
-## Mutual TLS (Hunchentoot)
+## Request body
 
-`:ssl-client-ca` on `make-hunchentoot-backend` (0.5.0): the server asks each
-TLS client for a certificate and refuses the handshake without one from that
-CA file. The context gets cl-stack-ssl's TLS defaults.
+Every backend gives the app `:raw-body` (a binary input stream), `:content-length` (NIL for a chunked body) and `:content-type` (#41). The stream ends at the end of the body, also for a chunked one. HTTP/2 collects the stream's DATA frames before the app runs and credits flow-control windows as they arrive; it needs http2 >= 2.1.18 for a client sending an empty body or one past the windows. `tests/raw-client.lisp` `check-echo-body` runs the same checks (small and 2 MiB, Content-Length and chunked) on Hunchentoot and Woo.
+
+Known gap: Woo gives no reply when a body's first write is exactly 1 MiB (#43).
+
+## Mutual TLS
+
+`:ssl-client-ca` + `:ssl-client-verify` on `make-hunchentoot-backend`, `make-woo-backend` and `make-http2-server-backend` (#42):
+
+- `:required` (default with a CA): the handshake fails without a client certificate from that CA.
+- `:optional`: the server asks for one, the handshake goes on without it; routes decide.
+
+The env carries `:ssl-client-cert` (the peer certificate as DER octets, or NIL) and `:ssl-client-verified` (T when it chains to the CA). Read them with `env-client-cert` / `client-cert-verified-p`. The certificate is not parsed here (no X.509 in crypto-protocol yet). Contexts get cl-stack-ssl's TLS defaults. HTTP/2 needs http2 >= 2.1.19.
+
+Per route: `:client-cert :required` on `add-route` or `mount`. Without a verified client certificate the router answers 403 `application/problem+json` (RFC 9457).
 
 ```lisp
-(serve #'app :port 8443 :ssl-cert "server.crt" :ssl-key "server.key"
-             :backend (make-hunchentoot-backend :ssl-client-ca "clients-ca.crt"))
+(serve app :port 8443 :ssl-cert "server.crt" :ssl-key "server.key"
+           :backend (make-woo-backend :ssl-client-ca "clients-ca.crt"
+                                      :ssl-client-verify :optional))
+(add-route router "/admin" #'admin :client-cert :required)
 ```
 
 ## Changes
+
+- `http-server-protocol` 0.7.0: `:client-cert :required` on routes and mounts (403 problem+json), `env-client-cert`, `client-cert-verified-p`, `route-client-cert` (#42).
+- `http-server-backend-http2` 0.6.0: request bodies: `:raw-body`, `:content-length`, `:content-type` (#41); `:remote-addr` / `:remote-port`; `:ssl-client-ca` / `:ssl-client-verify`, peer certificate in the env (#42). Needs http2 >= 2.1.19, cl-stack-ssl >= 3.5.9.10.
+- `http-server-backend-woo` 0.6.0: `:ssl-client-ca` / `:ssl-client-verify`, peer certificate in the env (#42).
+- `http-server-backend-hunchentoot` 0.6.0: a chunked `:raw-body` ends at the last chunk (a read past it blocked) (#41); `:ssl-client-verify :optional`, peer certificate in the env (#42).
 
 - `http-server-backend-hunchentoot` 0.5.0: `:ssl-client-ca` (mutual TLS); loads cl-stack-ssl first, so Hunchentoot's cl+ssl uses the stack's OpenSSL.
 

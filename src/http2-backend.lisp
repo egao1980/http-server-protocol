@@ -5,11 +5,19 @@
 ;;; dispatch CONNECT on END_HEADERS (client does not END_STREAM).
 ;;; Requires TLS certs. http2/server/threaded may fail to load on Windows (grovel).
 
-(defclass http2-server-backend (http-server-protocol:http-server-backend) ())
+(defclass http2-server-backend (http-server-protocol:http-server-backend)
+  ((ssl-client-ca :initarg :ssl-client-ca :initform nil :reader backend-ssl-client-ca)
+   (ssl-client-verify :initarg :ssl-client-verify :initform nil
+                      :reader backend-ssl-client-verify))
+  (:documentation "SSL-CLIENT-CA: PEM file of the CAs a TLS client certificate must
+come from.  SSL-CLIENT-VERIFY: :REQUIRED (the default with a CA; a handshake
+without one fails) or :OPTIONAL (asked for and verified when sent)."))
 
 (defclass http2-server (http-server-protocol:http-server)
   ((ssl-cert :initarg :ssl-cert :initform nil :accessor http2-server-ssl-cert)
    (ssl-key :initarg :ssl-key :initform nil :accessor http2-server-ssl-key)
+   (ssl-client-ca :initarg :ssl-client-ca :initform nil :reader %ssl-client-ca)
+   (ssl-client-verify :initarg :ssl-client-verify :initform nil :reader %ssl-client-verify)
    (handler :initform nil :accessor http2-server-handler)
    (backlog :initarg :backlog :initform nil :reader %backlog)
    (log :initarg :log :initform nil :accessor http2-server-log
@@ -26,8 +34,16 @@
 (defgeneric http2-stream-connect-dispatched-p (stream))
 (defgeneric (setf http2-stream-connect-dispatched-p) (value stream))
 
-(defun make-http2-server-backend ()
-  (make-instance 'http2-server-backend))
+(defun make-http2-server-backend (&key ssl-client-ca
+                                     (ssl-client-verify (and ssl-client-ca :required)))
+  "SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS (see HTTP2-SERVER-BACKEND)."
+  (check-type ssl-client-verify (member nil :optional :required))
+  (when (and ssl-client-verify (null ssl-client-ca))
+    (error 'http-server-protocol:http-server-start-error
+           :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
+  (make-instance 'http2-server-backend
+                 :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
+                 :ssl-client-verify ssl-client-verify))
 
 (defun use-http2-server-backend ()
   (setf http-server-protocol:*http-server-backend* (make-http2-server-backend)))
@@ -99,6 +115,7 @@
                      (find-symbol "VANILLA-SERVER-CONNECTION" :http2/server/shared)))
         (server-stream (%h2-sym "SERVER-STREAM" :http2/core))
         (header-m (%h2-sym "HEADER-COLLECTING-MIXIN" :http2/core))
+        (body-m (%h2-sym "BODY-COLLECTING-MIXIN" :http2/core))
         (get-settings (%h2-sym "GET-SETTINGS" :http2/core))
         (add-header (%h2-sym "ADD-HEADER" :http2/core))
         (process-end (%h2-sym "PROCESS-END-HEADERS" :http2/core))
@@ -121,7 +138,7 @@
                (:documentation
                 "H2 server connection that advertises ENABLE_CONNECT_PROTOCOL."))))
     (unless (find-class 'http2-connect-stream nil)
-      (eval `(defclass http2-connect-stream (,server-stream ,header-m)
+      (eval `(defclass http2-connect-stream (,server-stream ,header-m ,body-m)
                ((request-headers :initarg :request-headers
                                  :accessor http2-stream-request-headers)
                 (protocol :initform nil :accessor http2-stream-protocol)
@@ -154,9 +171,78 @@
              (if (http2-stream-connect-dispatched-p stream)
                  nil
                  (%dispatch-clack stream :connect-p nil))))
+    (let ((base (symbol-value
+                 (or (find-symbol "*VANILLA-SERVER-DISPATCHER*" :http2/server)
+                     (find-symbol "*VANILLA-SERVER-DISPATCHER*" :http2/server/shared))))
+          (socket-stream (%h2-sym "SERVER-SOCKET-STREAM" :http2/server)))
+      (unless (find-class 'http2-stack-dispatcher nil)
+        (eval `(defclass http2-stack-dispatcher (,base) ()
+                 (:documentation "Notes each client's address (#41)."))))
+      (eval `(defmethod ,socket-stream :around (socket (dispatcher http2-stack-dispatcher))
+               (let ((tls (call-next-method)))
+                 (%note-peer tls socket)
+                 tls))))
     (setf *http2-connect-ready* t)
     (values send-headers get-method get-path get-scheme get-authority
             get-connection make-out)))
+
+;;; Request body (#41).  The stream class collects DATA frames (and credits
+;;; the flow-control windows as they arrive); the app runs once the client
+;;; ends the stream, so :RAW-BODY is an in-memory stream over the whole body.
+
+(defun %request-body (stream)
+  "The collected body octets of STREAM, or NIL when no DATA came."
+  (funcall (%h2-sym "GET-BODY" :http2/core) stream))
+
+(defun %content-length (body headers)
+  (cond
+    (body (length body))
+    (t (let ((value (header-map-get headers "content-length")))
+         (and (stringp value)
+              (plusp (length value))
+              (every #'digit-char-p value)
+              (parse-integer value))))))
+
+(defun %raw-body (body)
+  (funcall (%h2-sym "MAKE-IN-MEMORY-INPUT-STREAM" :flexi-streams)
+           (or body (make-array 0 :element-type '(unsigned-byte 8)))))
+
+;;; Peer address.  The connection only sees the TLS stream; the accepted
+;;; socket is noted per TLS stream when the dispatcher makes it.
+
+(defvar *peers* nil "TLS stream → (address port), weak on the stream.")
+(defvar *peers-lock* (bt:make-lock "http2 peers"))
+
+(defun %peers ()
+  (or *peers*
+      (setf *peers* (trivial-garbage:make-weak-hash-table :weakness :key :test 'eq))))
+
+(defun %note-peer (tls-stream socket)
+  (let ((peer (ignore-errors
+               (multiple-value-list (usocket:get-peer-name socket)))))
+    (when (first peer)
+      (bt:with-lock-held (*peers-lock*)
+        (setf (gethash tls-stream (%peers))
+              (list (usocket:host-to-hostname (first peer)) (second peer)))))))
+
+(defun %peer (stream)
+  "(address port :cert DER :verified FLAG) of the client of the h2 STREAM,
+or NIL.  The TLS client certificate (#42) is read once per connection."
+  (let* ((conn (funcall (%h2-sym "GET-CONNECTION" :http2/core) stream))
+         (net (ignore-errors
+               (funcall (%h2-sym "GET-NETWORK-STREAM" :http2/core) conn))))
+    (when net
+      (bt:with-lock-held (*peers-lock*)
+        (let ((entry (gethash net (%peers))))
+          (when (and entry (null (cddr entry)))
+            (multiple-value-bind (der verified)
+                (ignore-errors
+                 (cl-stack-ssl:ssl-peer-certificate
+                  (cl-stack-ssl:ssl-stream-handle net)))
+              (setf entry (list (first entry) (second entry)
+                                :cert der :verified (and der verified t))
+                    (gethash net (%peers)) entry)))
+          entry)))))
 
 (defun %clack-env (stream &key connect-p)
   (let* ((get-method (%h2-sym "GET-METHOD" :http2/core))
@@ -165,7 +251,10 @@
          (get-authority (%h2-sym "GET-AUTHORITY" :http2/core))
          (path (or (funcall get-path stream) "/"))
          (authority (or (funcall get-authority stream) ""))
-         (method (funcall get-method stream)))
+         (method (funcall get-method stream))
+         (headers (http2-stream-request-headers stream))
+         (body (and (not connect-p) (%request-body stream)))
+         (peer (%peer stream)))
     (multiple-value-bind (path-info query) (%split-path-query path)
       (multiple-value-bind (server-name server-port) (%split-authority authority)
         (list :request-method (if (stringp method)
@@ -179,8 +268,15 @@
               :server-port server-port
               :server-protocol :http/2
               :request-uri path
-              :raw-body stream
-              :headers (http2-stream-request-headers stream)
+              ;; CONNECT keeps the h2 stream (a tunnel, not a body)
+              :raw-body (if connect-p stream (%raw-body body))
+              :content-length (and (not connect-p) (%content-length body headers))
+              :content-type (header-map-get headers "content-type")
+              :remote-addr (first peer)
+              :remote-port (second peer)
+              :ssl-client-cert (getf (cddr peer) :cert)
+              :ssl-client-verified (getf (cddr peer) :verified)
+              :headers headers
               :protocol (http2-stream-protocol stream)
               :connect-p (and connect-p t))))))
 
@@ -348,7 +444,9 @@ connection threads."
     ((backend http2-server-backend) &key host port app ssl-cert ssl-key backlog log)
   (make-instance 'http2-server
                  :host host :port port :app app :log log :backlog backlog
-                 :ssl-cert ssl-cert :ssl-key ssl-key))
+                 :ssl-cert ssl-cert :ssl-key ssl-key
+                 :ssl-client-ca (backend-ssl-client-ca backend)
+                 :ssl-client-verify (backend-ssl-client-verify backend)))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))
   (declare (ignore background))
@@ -365,28 +463,28 @@ connection threads."
 
 (defun %start-http2 (server)
   (let* ((start (%h2-sym "START" :http2/server))
-         (dispatcher-class
-           (symbol-value
-            (or (find-symbol "*VANILLA-SERVER-DISPATCHER*" :http2/server)
-                (find-symbol "*VANILLA-SERVER-DISPATCHER*" :http2/server/shared))))
-         (handler
+                  (handler
            (funcall start
                     (http-server-protocol:server-port server)
                     :host (http-server-protocol:server-host server)
                     ;; http2 >= 2.1.15; older ones ignore it (backlog 5).
                     :backlog (or (%backlog server) 128)
                     :dispatcher
-                    (make-instance
-                     dispatcher-class
-                     :private-key-file
-                     (namestring (http2-server-ssl-key server))
-                     :certificate-file
-                     (namestring (http2-server-ssl-cert server))
-                     :connection-class 'http2-connect-connection
-                     :connection-args
-                     (list :app (http-server-protocol:server-app server)
-                           :server server
-                           :stream-class 'http2-connect-stream)))))
+                    (apply #'make-instance
+                           'http2-stack-dispatcher
+                           :private-key-file
+                           (namestring (http2-server-ssl-key server))
+                           :certificate-file
+                           (namestring (http2-server-ssl-cert server))
+                           :connection-class 'http2-connect-connection
+                           :connection-args
+                           (list :app (http-server-protocol:server-app server)
+                                 :server server
+                                 :stream-class 'http2-connect-stream)
+                           ;; http2 >= 2.1.19 (mutual TLS, #42)
+                           (and (%ssl-client-verify server)
+                                (list :client-verify (%ssl-client-verify server)
+                                      :client-ca-file (%ssl-client-ca server)))))))
     (setf (http2-server-handler server) handler)
     (http-server-protocol:mark-running server t)
     server))

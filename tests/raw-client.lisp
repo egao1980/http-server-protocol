@@ -8,7 +8,8 @@
            #:check-streaming-ok #:check-late-abort #:check-early-500
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
-           #:check-connection-close))
+           #:check-connection-close
+           #:read-request-body #:echo-summary #:check-echo-body))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -93,6 +94,34 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
   (let* ((sep (format nil "~c~c~c~c" #\return #\linefeed #\return #\linefeed))
          (pos (search sep text)))
     (and pos (+ pos 4))))
+;;; Request bodies (#41), backend-neutral: the app reads :RAW-BODY.
+
+(defun read-request-body (env)
+  "The request body of ENV as octets: :CONTENT-LENGTH octets of :RAW-BODY
+when the length is known, else up to end of file."
+  (let ((in (getf env :raw-body))
+        (length (getf env :content-length))
+        (out (make-array 0 :element-type '(unsigned-byte 8)
+                           :adjustable t :fill-pointer 0)))
+    (when in
+      (let ((buffer (make-array 8192 :element-type '(unsigned-byte 8))))
+        (loop for want = (if length
+                             (min (length buffer) (- length (fill-pointer out)))
+                             (length buffer))
+              while (plusp want)
+              do (let ((got (read-sequence buffer in :end want)))
+                   (when (zerop got) (return))
+                   (loop for i below got do (vector-push-extend (aref buffer i) out))))))
+    out))
+
+(defun echo-summary (body content-type content-length)
+  "What /echo answers for BODY (octets or an ASCII string)."
+  (format nil "n=~D sum=~D ct=~A cl=~A"
+          (length body)
+          (mod (reduce #'+ (if (stringp body) (map 'vector #'char-code body) body))
+               (expt 2 32))
+          content-type content-length))
+
 ;;; The response-error contract (README "Response errors"), backend-neutral.
 
 (defun contract-app (env)
@@ -105,12 +134,23 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
 /bad-list    list body with a non-string element (fails before the head)
 /empty-503   explicit 503, empty body
 /ignore-body 200 without reading the request body
+/echo        200, the body it read: \"n=LENGTH sum=SUM ct=TYPE cl=LENGTH-KEY\"
+/peer        200, \"addr=REMOTE-ADDR port=REMOTE-PORT\"
 /close       200 with Connection: close
 /close-stream  streamed 200 with Connection: close"
   (let ((path (getf env :path-info)))
     (cond
       ((string= path "/empty-503")
        '(503 (:retry-after "1") ()))
+      ((string= path "/peer")
+       (list 200 (list :content-type "text/plain")
+             (list (format nil "addr=~A port=~A" (getf env :remote-addr)
+                           (getf env :remote-port)))))
+      ((string= path "/echo")
+       (let ((body (read-request-body env)))
+         (list 200 (list :content-type "text/plain")
+               (list (echo-summary body (getf env :content-type)
+                                   (getf env :content-length))))))
       ((string= path "/ignore-body")
        '(200 (:content-type "text/plain") ("ignored")))
       ((string= path "/close")
@@ -240,6 +280,66 @@ only when the body was dropped, else it says Connection: close and closes."
                    (and closed-p
                         (search "connection: close" (string-downcase head))))
                "second request answered, or Connection: close and closed"))))
+
+(defun %body-text (size)
+  "SIZE ASCII characters, not all the same, so the sum checks the order."
+  (let ((s (make-string size)))
+    (dotimes (i size s)
+      (setf (char s i) (code-char (+ 97 (mod (* i 7) 26)))))))
+
+(defun %chunked-pieces (body piece)
+  "BODY as a chunked encoding in PIECE-sized chunks, last chunk included."
+  (let ((crlf (%crlf)))
+    (with-output-to-string (out)
+      (loop for start from 0 below (length body) by piece
+            for end = (min (length body) (+ start piece))
+            do (format out "~X~A~A~A" (- end start) crlf (subseq body start end) crlf))
+      (format out "0~A~A" crlf crlf))))
+
+(defun %echo-exchange (port head rest)
+  "Send HEAD, then REST in a second write (a body that arrives in parts).
+The reply to POST /echo, with Connection: close."
+  (raw-exchange port head :then-send rest :then-when (constantly t)
+                          :timeout 20
+                          :until (lambda (s) (search " cl=" s))))
+
+(defun %echo-head (path &key length (type "application/octet-stream"))
+  (let ((crlf (%crlf)))
+    (concatenate 'string "POST " path " HTTP/1.1" crlf
+                 "Host: 127.0.0.1" crlf
+                 "Content-Type: " type crlf
+                 "Connection: close" crlf
+                 (if length
+                     (format nil "Content-Length: ~D~A" length crlf)
+                     (concatenate 'string "Transfer-Encoding: chunked" crlf))
+                 crlf)))
+
+(defun check-echo-body (port &key (large (* 2 1024 1024)))
+  "The app reads the whole body: Content-Length, chunked in many chunks,
+sent in two parts, and LARGE octets of each."
+  (dolist (size (list 14 large))
+    (let* ((body (%body-text size))
+           (half (floor size 3)))   ; not 1 MiB exactly: Woo hangs there (#43)
+      (rove:testing (format nil "Content-Length body, ~D octets" size)
+        (let ((text (%echo-exchange port
+                                    (concatenate 'string
+                                                 (%echo-head "/echo" :length size)
+                                                 (subseq body 0 half))
+                                    (subseq body half))))
+          (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "200")
+          (rove:ok (search (echo-summary body "application/octet-stream" size) text)
+                   "app read the whole body; :content-type, :content-length")))
+      (rove:testing (format nil "chunked body, ~D octets" size)
+        (let* ((chunks (%chunked-pieces body 1000))
+               (cut (floor (length chunks) 2))
+               (text (%echo-exchange port
+                                     (concatenate 'string (%echo-head "/echo")
+                                                  (subseq chunks 0 cut))
+                                     (subseq chunks cut)))
+               (full (echo-summary body "application/octet-stream" nil))
+               (expect (subseq full 0 (search " cl=" full))))
+          (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "200")
+          (rove:ok (search expect text) "app read the whole chunked body"))))))
 
 (defun check-connection-close (port path)
   "The app's Connection: close is sent once and the connection closes:

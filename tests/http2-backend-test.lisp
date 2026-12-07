@@ -236,3 +236,117 @@
           (ok (and (eq :ok status) (eql 200 code) (equal "bye" body)))
           (ok (not (assoc "connection" headers :test #'string-equal))
               "no Connection header on h2"))))))
+
+(defun %octets-of (string)
+  (map '(vector (unsigned-byte 8)) #'char-code string))
+
+(deftest h2-request-body-is-readable
+  ;; #41: :raw-body is a binary input stream; :content-length,
+  ;; :content-type and the peer address are in the env.
+  (%with-h2 (port)
+    (let ((json "{\"name\":\"pen\"}"))
+      (multiple-value-bind (status body code)
+          (%fetch port "/echo" :method "POST" :content json
+                               :content-type "application/json")
+        (ok (and (eq :ok status) (eql 200 code)) "small POST: 200")
+        (ok (equal (http-server-protocol/tests/raw:echo-summary
+                    json "application/json" (length json))
+                   body)
+            "app read the body; :content-type, :content-length")))
+    ;; Several DATA frames, past the 64 KiB flow-control windows.
+    (let* ((size (* 1024 1024))
+           (octets (%octets-of (http-server-protocol/tests/raw::%body-text size))))
+      (multiple-value-bind (status body code)
+          (%fetch port "/echo" :method "POST" :content octets
+                               :content-type "application/octet-stream"
+                               :timeout 30)
+        (ok (and (eq :ok status) (eql 200 code)) "1 MiB POST: 200")
+        (ok (equal (http-server-protocol/tests/raw:echo-summary
+                    octets "application/octet-stream" size)
+                   body)
+            "app read all of it"))
+      (multiple-value-bind (status body code)
+          (%fetch port "/ignore-body" :method "POST" :content octets
+                                      :content-type "application/octet-stream"
+                                      :timeout 30)
+        (ok (and (eq :ok status) (eql 200 code) (equal "ignored" body))
+            "1 MiB unread body: 200")))
+    (multiple-value-bind (status body code)
+        (%fetch port "/echo" :method "POST" :content ""
+                             :content-type "text/plain")
+      (ok (and (eq :ok status) (eql 200 code)) "empty POST: 200")
+      (ok (search "n=0 sum=0" body) "empty body"))
+    (multiple-value-bind (status body code) (%fetch port "/echo")
+      (ok (and (eq :ok status) (eql 200 code)) "GET: 200")
+      (ok (search "n=0 sum=0" body) "no body on a GET"))
+    (multiple-value-bind (status body code) (%fetch port "/peer")
+      (ok (and (eq :ok status) (eql 200 code)))
+      (ok (search "addr=127.0.0.1 port=" body) ":remote-addr")
+      (ok (not (search "port=NIL" body)) ":remote-port"))))
+
+;;; #42: optional client certificate at the listener, required per route.
+;;; curl presents the client certificate (the http2 Lisp client cannot).
+
+(defun %pki (name)
+  (namestring (asdf:system-relative-pathname "http-server-backend-http2"
+                                             (format nil "tests/certs/~a" name))))
+
+(defun %curl (port path &rest args)
+  "curl --http2 PATH → (values body status), or NIL when curl is missing."
+  (handler-case
+      (let ((out (uiop:run-program
+                  (append (list "curl" "-s" "--http2" "-m" "10"
+                                "--cacert" (%pki "ca.crt")
+                                "-w" (format nil "~%%{http_code}"))
+                          args
+                          (list (format nil "https://localhost:~D~A" port path)))
+                  :output :string :ignore-error-status t)))
+        (let ((nl (position #\Newline out :from-end t)))
+          (values (subseq out 0 nl)
+                  (ignore-errors (parse-integer out :start (1+ nl))))))
+    (error () nil)))
+
+(defun %mtls-app ()
+  (let ((r (http-server-protocol:make-router)))
+    (http-server-protocol:add-route r "/" (lambda (env) (declare (ignore env))
+                                            '(200 (:content-type "text/plain") ("hello"))))
+    (http-server-protocol:add-route r "/mtls" (lambda (env) (declare (ignore env))
+                                                '(200 (:content-type "text/plain") ("hello")))
+                                    :client-cert :required)
+    (http-server-protocol:add-route
+     r "/who"
+     (lambda (env)
+       (list 200 '(:content-type "text/plain")
+             (list (format nil "cert=~:[none~;der~] verified=~:[no~;yes~]"
+                           (http-server-protocol:env-client-cert env)
+                           (getf env :ssl-client-verified))))))
+    (http-server-protocol:router-app r)))
+
+(deftest h2-mutual-tls-per-route
+  (if (not (and (http2-server-available-p) (nth-value 1 (%curl 1 "/"))))
+      (skip "http2 server or curl not available")
+      (let* ((port (http-server-protocol/tests/raw:free-port))
+             (server (http-server-protocol:serve
+                      (%mtls-app) :host "127.0.0.1" :port port
+                      :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+                      :log (make-broadcast-stream)
+                      :backend (make-http2-server-backend
+                                :ssl-client-ca (%pki "ca.crt")
+                                :ssl-client-verify :optional)))
+             (cert (list "--cert" (%pki "client.crt") "--key" (%pki "client.key"))))
+        (unwind-protect
+             (progn
+               (sleep 0.2)
+               (testing "no client certificate"
+                 (ok (equal '("hello" 200) (multiple-value-list (%curl port "/")))
+                     "open route: 200")
+                 (ok (equal "cert=none verified=no" (%curl port "/who")))
+                 (multiple-value-bind (body status) (%curl port "/mtls")
+                   (ok (eql 403 status) "route that needs one: 403")
+                   (ok (search "client certificate" body))))
+               (testing "a client certificate from the CA"
+                 (ok (equal "cert=der verified=yes" (apply #'%curl port "/who" cert))
+                     "peer certificate in the env, verified")
+                 (ok (eql 200 (nth-value 1 (apply #'%curl port "/mtls" cert)))
+                     "route that needs one: 200")))
+          (http-server-protocol:stop server)))))
