@@ -117,6 +117,30 @@ Every backend gives the app `:raw-body` (a binary input stream), `:content-lengt
 
 Known gap: Woo gives no reply when a body's first write is exactly 1 MiB (#43).
 
+### Reading the body (0.8.0, #12)
+
+Read it with the protocol's reader, once:
+
+```lisp
+(handler-case (let ((json (srv:request-body-text env :max-bytes (* 1024 1024))))
+                (list 200 '(:content-type "application/json") (list (handle json))))
+  (srv:request-body-error (c) (srv:request-body-error-response c)))
+```
+
+- `(request-body-octets env &key max-bytes)` → simple octet vector. `:content-length` octets when known, else up to the end of the stream (chunked).
+- `(request-body-text env &key max-bytes encoding (default-encoding :utf-8))` → string. Charset: `:encoding`, else the `:content-type` charset (`request-charset`, parsed by mime-protocol), else UTF-8; decoded by encoding-protocol.
+- `:max-bytes` defaults to `*max-request-body-bytes*` (8 MiB); NIL is no limit. A known length past it fails before reading; a chunked body stops at the limit + 1 octet.
+- A string or octet vector `:raw-body` (hand-built test envs) works too.
+
+| Condition (`request-body-error`, an `http-server-error`) | Status | When |
+|---|---|---|
+| `request-body-too-large` (`request-body-limit`, `request-body-length`) | 413 | over `:max-bytes` |
+| `request-body-incomplete` (`request-body-length`, `request-body-received`) | 400 | stream ends before `:content-length` |
+| `request-body-decode-error` (`request-body-charset`, `request-body-cause`) | 400 | not valid in its charset; restart `use-value` |
+| `request-body-unknown-charset` (a decode error) | 415 | charset encoding-protocol does not know |
+
+`request-body-error-status` gives the status; `request-body-error-response` a plain-text Clack response.
+
 ## Mutual TLS
 
 `:ssl-client-ca` + `:ssl-client-verify` on `make-hunchentoot-backend`, `make-woo-backend` and `make-http2-server-backend` (#42):

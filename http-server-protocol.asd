@@ -1,9 +1,10 @@
 (defsystem "http-server-protocol"
-  :version "0.7.0"
+  :version "0.8.0"
   :description "CLOS HTTP server protocol for cl-stack (Clack app contract, named routes)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("bordeaux-threads" (:version "encoding-protocol" "0.3.0"))
+  :depends-on ("bordeaux-threads" (:version "encoding-protocol" "0.3.0")
+               (:version "mime-protocol" "0.4.0"))
   :properties
   (:cl-repo
    (:ci (:with ("http-server-backend-hunchentoot" "rove" "usocket")
@@ -13,7 +14,8 @@
   :components ((:file "package")
                (:file "conditions")
                (:file "protocol")
-               (:file "router"))
+               (:file "router")
+               (:file "body"))
   :in-order-to ((test-op (test-op "http-server-protocol/tests"))))
 
 (defsystem "http-server-protocol/tests"
@@ -23,13 +25,15 @@
                "hunchentoot"
                "bordeaux-threads"
                "usocket"
-               "cl-stack-ssl")
+               "cl-stack-ssl"
+               "flexi-streams")
   :pathname "tests"
   :serial t
   :components ((:file "raw-client")
                (:file "package")
                (:file "protocol-test")
                (:file "router-test")
+               (:file "body-test")
                (:file "werkzeug-parity-test")
                (:file "hunchentoot-test")
                (:file "hunchentoot-mtls-test"))
