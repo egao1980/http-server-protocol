@@ -72,3 +72,39 @@
                      (route-error-cause c))))
   (:documentation "QUERY-PARAMS: a bad percent escape or bad UTF-8.
 The router app answers 400."))
+
+;;; Request body (body.lisp, #12)
+
+(define-condition request-body-error (http-server-error)
+  ((status :initarg :status :initform 400 :reader request-body-error-status
+           :documentation "HTTP status to answer with."))
+  (:documentation "Root of the request body reader's conditions.
+REQUEST-BODY-ERROR-RESPONSE turns one into a Clack response."))
+
+(define-condition request-body-too-large (request-body-error)
+  ((limit :initarg :limit :initform nil :reader request-body-limit)
+   (length :initarg :length :initform nil :reader request-body-length
+           :documentation "The declared :CONTENT-LENGTH, or NIL when chunked."))
+  (:default-initargs :status 413)
+  (:report (lambda (c s)
+             (format s "Request body over ~D octets~@[ (~D declared)~]"
+                     (request-body-limit c) (request-body-length c)))))
+
+(define-condition request-body-incomplete (request-body-error)
+  ((length :initarg :length :initform nil :reader request-body-length)
+   (received :initarg :received :initform nil :reader request-body-received))
+  (:report (lambda (c s)
+             (format s "Request body ended after ~D of ~D octets"
+                     (request-body-received c) (request-body-length c)))))
+
+(define-condition request-body-decode-error (request-body-error)
+  ((charset :initarg :charset :initform nil :reader request-body-charset)
+   (cause :initarg :cause :initform nil :reader request-body-cause))
+  (:report (lambda (c s)
+             (format s "Request body is not valid ~A~@[: ~A~]"
+                     (request-body-charset c) (request-body-cause c)))))
+
+(define-condition request-body-unknown-charset (request-body-decode-error) ()
+  (:default-initargs :status 415)
+  (:report (lambda (c s)
+             (format s "Unknown request charset ~A" (request-body-charset c)))))

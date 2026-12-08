@@ -100,6 +100,23 @@
            ;; query string (#34)
            #:query-params
            #:bad-query-string
-           #:bad-query-string-query))
+           #:bad-query-string-query
+           ;; request body (#12)
+           #:*max-request-body-bytes*
+           #:request-body-octets
+           #:request-body-text
+           #:request-charset
+           #:request-body-error-response
+           #:request-body-error
+           #:request-body-error-status
+           #:request-body-too-large
+           #:request-body-limit
+           #:request-body-length
+           #:request-body-incomplete
+           #:request-body-received
+           #:request-body-decode-error
+           #:request-body-unknown-charset
+           #:request-body-charset
+           #:request-body-cause))
 
 (in-package #:http-server-protocol)

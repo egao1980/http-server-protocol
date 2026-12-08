@@ -1,0 +1,154 @@
+(in-package #:http-server-protocol)
+
+;;; Request body reader (#12). Every backend gives the app :RAW-BODY (a
+;;; binary input stream ending with the body) and :CONTENT-LENGTH (NIL when
+;;; chunked); see README "Request body". These read it once, with a limit.
+
+(defvar *max-request-body-bytes* (* 8 1024 1024)
+  "Default :MAX-BYTES of REQUEST-BODY-OCTETS / REQUEST-BODY-TEXT (8 MiB).
+NIL: no limit.")
+
+(defconstant +body-buffer-size+ 8192)
+
+(defun %octet-vector (&optional (length 0))
+  (make-array length :element-type '(unsigned-byte 8)))
+
+(defun %too-large (limit length)
+  (error 'request-body-too-large :limit limit :length length
+                                 :message (format nil "request body over ~D octets" limit)))
+
+(defun %check-declared-length (length max-bytes)
+  (when (and length max-bytes (> length max-bytes))
+    (%too-large max-bytes length)))
+
+(defun %read-known-length (stream length)
+  "Exactly LENGTH octets of STREAM; REQUEST-BODY-INCOMPLETE when it ends first."
+  (let* ((out (%octet-vector length))
+         (got (read-sequence out stream)))
+    (if (= got length)
+        out
+        (error 'request-body-incomplete :length length :received got
+                                        :message (format nil "request body ended after ~D of ~D octets"
+                                                         got length)))))
+
+(defun %read-to-end (stream max-bytes element-type)
+  "STREAM up to end of file, at most MAX-BYTES elements (NIL: no limit)."
+  (let ((chunks '())
+        (total 0)
+        (buffer (make-array +body-buffer-size+ :element-type element-type)))
+    (loop
+      (let* ((want (if max-bytes
+                       (min +body-buffer-size+ (- (1+ max-bytes) total))
+                       +body-buffer-size+))
+             (got (read-sequence buffer stream :end want)))
+        (when (zerop got) (return))
+        (push (subseq buffer 0 got) chunks)
+        (incf total got)
+        (when (and max-bytes (> total max-bytes))
+          (%too-large max-bytes nil))))
+    (let ((out (make-array total :element-type element-type))
+          (start 0))
+      (dolist (chunk (nreverse chunks) out)
+        (replace out chunk :start1 start)
+        (incf start (length chunk))))))
+
+(defun %character-stream-p (stream)
+  (subtypep (stream-element-type stream) 'character))
+
+(defun %content-length (env)
+  (let ((length (getf env :content-length)))
+    (and (typep length '(integer 0)) length)))
+
+(defun %raw-body-value (env max-bytes)
+  "The body of ENV as read from :RAW-BODY: octets, or a string when the
+raw body is a string or a character stream (test envs)."
+  (let ((raw (getf env :raw-body))
+        (length (%content-length env)))
+    (etypecase raw
+      (null (%octet-vector))
+      (string
+       (%check-declared-length (length raw) max-bytes)
+       raw)
+      ((vector (unsigned-byte 8))
+       (%check-declared-length (length raw) max-bytes)
+       (coerce raw '(simple-array (unsigned-byte 8) (*))))
+      (stream
+       (cond
+         ((%character-stream-p raw)
+          (%read-to-end raw max-bytes 'character))
+         (length
+          (%check-declared-length length max-bytes)
+          (%read-known-length raw length))
+         (t (%read-to-end raw max-bytes '(unsigned-byte 8))))))))
+
+(defun request-body-octets (env &key (max-bytes *max-request-body-bytes*))
+  "The request body of Clack ENV as a simple octet vector.
+Reads :CONTENT-LENGTH octets of :RAW-BODY when the length is known, else up
+to the end of the stream (chunked). NIL :RAW-BODY → empty vector. A string or
+octet vector :RAW-BODY (test envs) is taken as is (a string as UTF-8).
+MAX-BYTES (default *MAX-REQUEST-BODY-BYTES*, NIL = no limit): a known length
+past it signals REQUEST-BODY-TOO-LARGE before reading; otherwise reading
+stops at MAX-BYTES + 1 octets and signals it. A body shorter than
+:CONTENT-LENGTH signals REQUEST-BODY-INCOMPLETE. Read the body once: the
+stream is consumed."
+  (let ((value (%raw-body-value env max-bytes)))
+    (if (stringp value)
+        (let ((octets (encoding-protocol:encode-to-octets value :encoding :utf-8)))
+          (%check-declared-length (length octets) max-bytes)
+          (coerce octets '(simple-array (unsigned-byte 8) (*))))
+        value)))
+
+(defun request-charset (env)
+  "The charset parameter of ENV's :CONTENT-TYPE as an encoding-protocol
+keyword (NORMALIZE-ENCODING), or NIL when there is none or the media type
+does not parse."
+  (let ((content-type (getf env :content-type)))
+    (when (and (stringp content-type) (plusp (length content-type)))
+      (let ((charset (handler-case
+                         (mime-protocol:media-type-charset
+                          (mime-protocol:parse-media-type content-type))
+                       (mime-protocol:mime-parse-error () nil))))
+        (when (and (stringp charset) (plusp (length charset)))
+          (handler-case (values (encoding-protocol:normalize-encoding charset))
+            (encoding-protocol:encoding-unknown-encoding (c)
+              (error 'request-body-unknown-charset
+                     :charset charset :cause c
+                     :message (format nil "unknown request charset ~A" charset)))))))))
+
+(defun %decode-body (octets encoding)
+  (restart-case
+      (handler-case (encoding-protocol:decode-octets octets :encoding encoding)
+        (encoding-protocol:encoding-unknown-encoding (c)
+          (error 'request-body-unknown-charset
+                 :charset encoding :cause c
+                 :message (format nil "unknown request charset ~A" encoding)))
+        (encoding-protocol:encoding-error (c)
+          (error 'request-body-decode-error
+                 :charset encoding :cause c
+                 :message (format nil "request body is not valid ~A" encoding))))
+    (use-value (text)
+      :report "Use another string as the request body"
+      :interactive (lambda ()
+                     (format *query-io* "Body text: ")
+                     (force-output *query-io*)
+                     (list (read-line *query-io*)))
+      text)))
+
+(defun request-body-text (env &key (max-bytes *max-request-body-bytes*)
+                                   encoding (default-encoding :utf-8))
+  "The request body of Clack ENV as a string, read as REQUEST-BODY-OCTETS
+does (same MAX-BYTES, conditions). Decoded with ENCODING, else the
+:CONTENT-TYPE charset (REQUEST-CHARSET), else DEFAULT-ENCODING (UTF-8), via
+encoding-protocol. Bad input signals REQUEST-BODY-DECODE-ERROR (400), an
+unknown charset REQUEST-BODY-UNKNOWN-CHARSET (415); both offer USE-VALUE
+(a string to use as the body). A string :RAW-BODY is returned as is."
+  (let ((value (%raw-body-value env max-bytes)))
+    (if (stringp value)
+        value
+        (%decode-body value (or encoding (request-charset env) default-encoding)))))
+
+(defun request-body-error-response (condition)
+  "Clack response for a REQUEST-BODY-ERROR: its status, plain text."
+  (list (request-body-error-status condition)
+        '(:content-type "text/plain; charset=utf-8")
+        (list (princ-to-string condition))))

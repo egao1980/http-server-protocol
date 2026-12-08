@@ -97,22 +97,9 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
 ;;; Request bodies (#41), backend-neutral: the app reads :RAW-BODY.
 
 (defun read-request-body (env)
-  "The request body of ENV as octets: :CONTENT-LENGTH octets of :RAW-BODY
-when the length is known, else up to end of file."
-  (let ((in (getf env :raw-body))
-        (length (getf env :content-length))
-        (out (make-array 0 :element-type '(unsigned-byte 8)
-                           :adjustable t :fill-pointer 0)))
-    (when in
-      (let ((buffer (make-array 8192 :element-type '(unsigned-byte 8))))
-        (loop for want = (if length
-                             (min (length buffer) (- length (fill-pointer out)))
-                             (length buffer))
-              while (plusp want)
-              do (let ((got (read-sequence buffer in :end want)))
-                   (when (zerop got) (return))
-                   (loop for i below got do (vector-push-extend (aref buffer i) out))))))
-    out))
+  "The request body of ENV as octets (HTTP-SERVER-PROTOCOL:REQUEST-BODY-OCTETS,
+no limit)."
+  (http-server-protocol:request-body-octets env :max-bytes nil))
 
 (defun echo-summary (body content-type content-length)
   "What /echo answers for BODY (octets or an ASCII string)."
