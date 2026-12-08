@@ -7,10 +7,10 @@
                ;; first: the stack's OpenSSL for Woo's cl+ssl; peer certificates
                (:version "cl-stack-ssl" "3.5.9.10")
                "clack-handler-woo"
-               ;; 0.12.1: O_NONBLOCK really set (#43); fast-http 0.3.1: a request
-               ;; pipelined after a chunked body (#36)
+               ;; 0.12.1: O_NONBLOCK really set (#43). fast-http 0.3.1 (a request
+               ;; pipelined after a chunked body, #36) comes with woo: a pin here
+               ;; breaks the publish (cl-repository#370).
                (:version "woo" "0.12.1")
-               (:version "fast-http" "0.3.1")
                "vom"
                "usocket"
                "cffi"
