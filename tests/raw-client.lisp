@@ -305,9 +305,12 @@ The reply to POST /echo, with Connection: close."
   "The app reads the whole body: Content-Length, chunked in many chunks,
 sent in two parts, and LARGE octets of each."
   (dolist (size (list 14 large))
-    (let* ((body (%body-text size))
-           (half (floor size 3)))   ; not 1 MiB exactly: Woo hangs there (#43)
-      (rove:testing (format nil "Content-Length body, ~D octets" size)
+    (let ((body (%body-text size)))
+      ;; The first write ends at a third, and at exactly 1 MiB when the body
+      ;; is larger (smart-buffer's memory limit; Woo hung there before
+      ;; woo 0.12.1, #43).
+      (dolist (half (if (> size 1048576) (list (floor size 3) 1048576) (list (floor size 3))))
+      (rove:testing (format nil "Content-Length body, ~D octets, first write ~D" size half)
         (let ((text (%echo-exchange port
                                     (concatenate 'string
                                                  (%echo-head "/echo" :length size)
@@ -315,7 +318,7 @@ sent in two parts, and LARGE octets of each."
                                     (subseq body half))))
           (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "200")
           (rove:ok (search (echo-summary body "application/octet-stream" size) text)
-                   "app read the whole body; :content-type, :content-length")))
+                   "app read the whole body; :content-type, :content-length"))))
       (rove:testing (format nil "chunked body, ~D octets" size)
         (let* ((chunks (%chunked-pieces body 1000))
                (cut (floor (length chunks) 2))
@@ -343,10 +346,24 @@ a next request, sent after the reply, gets no answer."
       (rove:ok (= 1 (count-of "HTTP/1.1" text)) "second request not served")
       (rove:ok closed-p "server closes the connection"))))
 
+(defun wait-readable (socket timeout)
+  "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns
+early with nothing ready when select() gets EINTR (SBCL's GC and thread
+interrupts, frequent with many server threads): wait again until the
+deadline (#45)."
+  (let ((deadline (+ (get-internal-real-time)
+                     (round (* timeout internal-time-units-per-second)))))
+    (loop
+      (let ((left (float (/ (- deadline (get-internal-real-time))
+                             internal-time-units-per-second) 1d0)))
+        (cond ((not (plusp left)) (return nil))
+              ((usocket:wait-for-input socket :timeout left :ready-only t)
+               (return t)))))))
+
 (defun status-line (socket timeout)
   "First 12 bytes of the reply on SOCKET, or NIL (reset, closed, timeout)."
   (handler-case
-      (when (usocket:wait-for-input socket :timeout timeout :ready-only t)
+      (when (wait-readable socket timeout)
         (let ((stream (usocket:socket-stream socket))
               (out (make-string 12)))
           (dotimes (i 12 out)

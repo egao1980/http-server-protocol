@@ -82,7 +82,7 @@ An app may answer without reading the request body (an early 413, a 404). The ne
 | Woo | Woo reads the whole body before the app runs | sent once; the connection closes after the reply |
 | HTTP/2 | each stream frames its own body: nothing leaks | dropped (connection headers are not allowed on HTTP/2); the stream ends as usual |
 
-Known gap: on Woo a request pipelined right after a chunked body gets no reply (#36).
+Woo answers a request pipelined right after a chunked body from fast-http 0.3.1 on (#36).
 
 ## Query string
 
@@ -115,7 +115,7 @@ Woo serves every connection from one libev loop: no per-connection threads, no c
 
 Every backend gives the app `:raw-body` (a binary input stream), `:content-length` (NIL for a chunked body) and `:content-type` (#41). The stream ends at the end of the body, also for a chunked one. HTTP/2 collects the stream's DATA frames before the app runs and credits flow-control windows as they arrive; it needs http2 >= 2.1.18 for a client sending an empty body or one past the windows. `tests/raw-client.lisp` `check-echo-body` runs the same checks (small and 2 MiB, Content-Length and chunked) on Hunchentoot and Woo.
 
-Known gap: Woo gives no reply when a body's first write is exactly 1 MiB (#43).
+Woo before 0.12.1 never set its sockets non-blocking on macOS, so a read that filled its 64 KiB buffer at the end of a request blocked the loop (no reply, #43). `http-server-backend-woo` 0.6.1 needs woo 0.12.1 (egao1980/woo fork).
 
 ### Reading the body (0.8.0, #12)
 
@@ -163,6 +163,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. Without a verifie
 
 - `http-server-protocol` 0.7.0: `:client-cert :required` on routes and mounts (403 problem+json), `env-client-cert`, `client-cert-verified-p`, `route-client-cert` (#42).
 - `http-server-backend-http2` 0.6.0: request bodies: `:raw-body`, `:content-length`, `:content-type` (#41); `:remote-addr` / `:remote-port`; `:ssl-client-ca` / `:ssl-client-verify`, peer certificate in the env (#42). Needs http2 >= 2.1.19, cl-stack-ssl >= 3.5.9.10.
+- `http-server-backend-woo` 0.6.1: needs woo 0.12.1 (egao1980/woo, O_NONBLOCK fix: no reply after a read that filled the buffer, #43) and fast-http 0.3.1 (a request pipelined after a chunked body, #36). Test client: `status-line` waits again after an early `wait-for-input` return (flaky burst test, #45).
 - `http-server-backend-woo` 0.6.0: `:ssl-client-ca` / `:ssl-client-verify`, peer certificate in the env (#42).
 - `http-server-backend-hunchentoot` 0.6.0: a chunked `:raw-body` ends at the last chunk (a read past it blocked) (#41); `:ssl-client-verify :optional`, peer certificate in the env (#42).
 
