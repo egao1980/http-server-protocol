@@ -96,9 +96,9 @@
   ;; #35: unread request body, Connection: close from the app.
 
   (deftest woo-unread-body-is-dropped
-    ;; Chunked + pipelined left out: Woo drops the second request (#36).
+    ;; Chunked + pipelined too: fast-http 0.3.1 (#36).
     (%with-woo (port)
-      (check-unread-body port :modes '((nil nil) (t nil) (nil t)))
+      (check-unread-body port)
       (check-unread-large-body port)))
 
   ;; #41: the app reads the request body (Content-Length, chunked, large).

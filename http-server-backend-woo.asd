@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-woo"
-  :version "0.6.0"
+  :version "0.6.1"
   :description "http-server-protocol backend — Woo (Unix / libev)"
   :author "egao1980"
   :license "MIT"
@@ -7,7 +7,10 @@
                ;; first: the stack's OpenSSL for Woo's cl+ssl; peer certificates
                (:version "cl-stack-ssl" "3.5.9.10")
                "clack-handler-woo"
-               "woo"
+               ;; 0.12.1: O_NONBLOCK really set (#43); fast-http 0.3.1: a request
+               ;; pipelined after a chunked body (#36)
+               (:version "woo" "0.12.1")
+               (:version "fast-http" "0.3.1")
                "vom"
                "usocket"
                "cffi"
