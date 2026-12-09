@@ -1,7 +1,7 @@
 (defsystem "http-server-backend-hunchentoot"
   :version "0.6.0"
   :description "http-server-protocol backend — Hunchentoot via Clack handler"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "http-server-protocol" "0.4.0")
                ;; first: the stack's OpenSSL for Hunchentoot's cl+ssl; TLS
