@@ -282,6 +282,31 @@ rest over the drain limit."
                                (min rest *unread-body-discard-limit*))))))
           socket-stream))))
 
+;;; Connection: close over TLS (#38).  Hunchentoot ends a connection with
+;;; CLOSE :ABORT T, and cl+ssl skips SSL_shutdown on abort: no close_notify.
+;;; A client that checks for truncation (OpenSSL 3, Python ssl) then fails
+;;; with "unexpected eof" and may drop what it read.  Here a TLS connection
+;;; that ends after a response is closed normally: flush, close_notify,
+;;; then the socket.  Hunchentoot's own close then finds it closed.
+
+#-hunchentoot-no-ssl
+(defun %close-tls (stream)
+  "Close the TLS STREAM with a close_notify.  Best effort, like Hunchentoot's
+own close: a peer already gone is no error here, and Hunchentoot's abort
+close frees what is left."
+  (handler-case (close stream)
+    (error () nil)))
+
+#-hunchentoot-no-ssl
+(defmethod hunchentoot:reset-connection-stream :around
+  ((acceptor stack-ssl-acceptor) stream)
+  (declare (ignore stream))
+  (let ((tls (call-next-method)))
+    (when (and hunchentoot::*finish-processing-socket*
+               hunchentoot::*close-hunchentoot-stream*)
+      (%close-tls tls))
+    tls))
+
 (defmethod hunchentoot:process-connection :around
     ((acceptor stack-acceptor-mixin) socket)
   (declare (ignore socket))

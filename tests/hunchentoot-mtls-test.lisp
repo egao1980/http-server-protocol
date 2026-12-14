@@ -23,8 +23,7 @@ UNTIL, or signals."
                               :external-format :latin-1)))
                     (unwind-protect
                          (progn
-                           ;; keep-alive: Hunchentoot loses a TLS response
-                           ;; to Connection: close (http-server-protocol#38)
+                           ;; keep-alive; Connection: close: TLS-CONNECTION-CLOSE
                            (write-string (format nil "GET ~a HTTP/1.1~c~cHost: localhost~c~c~c~c"
                                                  path #\Return #\Newline #\Return #\Newline
                                                  #\Return #\Newline)
@@ -116,4 +115,57 @@ UNTIL, or signals."
                    "peer certificate in the env, verified")
                (ok (search "hello" (apply #'%tls-get port :path "/mtls" args))
                    "route that needs one: 200"))))
+      (srv:stop server))))
+
+;;; #38: Connection: close over TLS.  The response ends with a TLS
+;;; close_notify, so a client reading to EOF gets all of it and a clean EOF.
+
+(defun %tls-read-to-eof (port)
+  "GET / with Connection: close over TLS → (values text clean-eof-p)."
+  (let ((socket (usocket:socket-connect "127.0.0.1" port :element-type '(unsigned-byte 8)
+                                                         :timeout 5)))
+    (unwind-protect
+         (let ((ctx (cl+ssl:make-context :verify-location (%cert "ca.crt"))))
+           (unwind-protect
+                (cl+ssl:with-global-context (ctx)
+                  (let ((tls (cl+ssl:make-ssl-client-stream
+                              (usocket:socket-stream socket)
+                              :hostname "localhost" :verify :required)))
+                    (unwind-protect
+                         (progn
+                           (write-sequence
+                            (flex:string-to-octets
+                             (format nil "GET / HTTP/1.1~c~cHost: localhost~c~cConnection: close~c~c~c~c"
+                                     #\Return #\Newline #\Return #\Newline
+                                     #\Return #\Newline #\Return #\Newline)
+                             :external-format :latin-1)
+                            tls)
+                           (force-output tls)
+                           (let ((octets (make-array 0 :element-type '(unsigned-byte 8)
+                                                       :adjustable t :fill-pointer 0))
+                                 (clean t))
+                             (handler-case
+                                 (loop for b = (read-byte tls nil)
+                                       while b do (vector-push-extend b octets))
+                               (error () (setf clean nil)))
+                             (values (flex:octets-to-string octets :external-format :latin-1)
+                                     clean)))
+                      (close tls :abort t))))
+             (cl+ssl:ssl-ctx-free ctx)))
+      (usocket:socket-close socket))))
+
+(deftest tls-connection-close
+  #+windows (skip "TLS test client: Windows")
+  #-windows
+  (let* ((port (free-port))
+         (server (srv:serve #'%hello :port port :log (make-broadcast-stream)
+                                     :ssl-cert (%cert "server.crt")
+                                     :ssl-key (%cert "server.key"))))
+    (unwind-protect
+         (progn
+           (sleep 0.1)
+           (multiple-value-bind (text clean) (%tls-read-to-eof port)
+             (ok (search "200 OK" text) "status line")
+             (ok (search "hello" text) "body")
+             (ok clean "EOF after close_notify, no truncation error")))
       (srv:stop server))))
