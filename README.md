@@ -165,6 +165,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. Without a verifie
 - `http-server-backend-http2` 0.6.0: request bodies: `:raw-body`, `:content-length`, `:content-type` (#41); `:remote-addr` / `:remote-port`; `:ssl-client-ca` / `:ssl-client-verify`, peer certificate in the env (#42). Needs http2 >= 2.1.19, cl-stack-ssl >= 3.5.9.10.
 - `http-server-backend-woo` 0.6.1: needs woo 0.12.1 (egao1980/woo, O_NONBLOCK fix: no reply after a read that filled the buffer, #43) and fast-http 0.3.1 (a request pipelined after a chunked body, #36). Test client: `status-line` waits again after an early `wait-for-input` return (flaky burst test, #45).
 - `http-server-backend-woo` 0.6.0: `:ssl-client-ca` / `:ssl-client-verify`, peer certificate in the env (#42).
+- `http-server-backend-hunchentoot` 0.6.1: TLS: a connection that ends after a response (Connection: close) sends close_notify; clients no longer see "unexpected eof" (#38).
 - `http-server-backend-hunchentoot` 0.6.0: a chunked `:raw-body` ends at the last chunk (a read past it blocked) (#41); `:ssl-client-verify :optional`, peer certificate in the env (#42).
 
 - `http-server-backend-hunchentoot` 0.5.0: `:ssl-client-ca` (mutual TLS); loads cl-stack-ssl first, so Hunchentoot's cl+ssl uses the stack's OpenSSL.
