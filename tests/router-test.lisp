@@ -209,6 +209,15 @@
     (ok (signals (srv:url-for r "admin:nope") 'srv:route-not-defined))
     (ok (signals (srv:url-for r "zzz:user") 'srv:route-not-defined))))
 
+(deftest url-for-distinguishes-keys-from-values
+  (let ((r (%mounted-router)))
+    (ok (equal (srv:url-for r "user" :id 42 :tab :id)
+               (srv:url-for r "user" :tab :id :id 42)))
+    (ok (equal (srv:url-for r "admin:api:repo" :org "acme" :n 9 :tab :org)
+               (srv:url-for r "admin:api:repo" :tab :org :org "acme" :n 9)))
+    (ok (signals (srv:url-for r "admin:api:repo" :tab :org :n 9)
+                 'srv:url-build-error))))
+
 (deftest map-routes-lists-full-templates
   (let ((seen '()))
     (srv:map-routes (lambda (route template name)

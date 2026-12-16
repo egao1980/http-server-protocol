@@ -551,7 +551,8 @@ USE-VALUE restart (return the supplied value instead)."
                     (%encode-segment seg)
                     (let* ((key (parameter-key seg))
                            (conv (parameter-converter seg))
-                           (cell (member key params)))
+                           (cell (loop for tail on params by #'cddr
+                                       when (eq key (car tail)) return tail)))
                       (unless cell
                         (error 'url-build-error :name name
                                                 :message (format nil "missing parameter ~S" key)))
