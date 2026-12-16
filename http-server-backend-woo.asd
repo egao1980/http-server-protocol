@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-woo"
-  :version "0.6.1"
+  :version "0.6.2"
   :description "http-server-protocol backend — Woo (Unix / libev)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -14,7 +14,7 @@
                "vom"
                "usocket"
                "cffi"
-               "bordeaux-threads")
+               (:version "concurrency-protocol" "0.1.0"))
   :properties
   (:cl-repo
    (:ci (:with ("rove" "usocket"))))
@@ -25,11 +25,11 @@
   :in-order-to ((test-op (test-op "http-server-backend-woo/tests"))))
 
 (defsystem "http-server-backend-woo/tests"
-  :depends-on ("http-server-backend-woo" "rove" "usocket" "bordeaux-threads" "cl+ssl")
+  :depends-on ("http-server-backend-woo" "rove" "usocket" "concurrency-protocol" "cl+ssl")
   :pathname "tests"
   :serial t
   :components ((:file "raw-client")
                (:file "woo-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))

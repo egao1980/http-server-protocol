@@ -23,7 +23,7 @@
                "http-server-backend-hunchentoot"
                "rove"
                "hunchentoot"
-               "bordeaux-threads"
+               "concurrency-protocol"
                "usocket"
                "cl-stack-ssl"
                "flexi-streams")
@@ -38,5 +38,5 @@
                (:file "hunchentoot-test")
                (:file "hunchentoot-mtls-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))

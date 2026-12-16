@@ -211,7 +211,7 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
 ;;; socket is noted per TLS stream when the dispatcher makes it.
 
 (defvar *peers* nil "TLS stream → (address port), weak on the stream.")
-(defvar *peers-lock* (bt:make-lock "http2 peers"))
+(defvar *peers-guard* (stack-concurrency:make-lock :name "http2 peers"))
 
 (defun %peers ()
   (or *peers*
@@ -219,9 +219,9 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
 
 (defun %note-peer (tls-stream socket)
   (let ((peer (ignore-errors
-               (multiple-value-list (usocket:get-peer-name socket)))))
+                (multiple-value-list (usocket:get-peer-name socket)))))
     (when (first peer)
-      (bt:with-lock-held (*peers-lock*)
+      (stack-concurrency:with-lock (*peers-guard*)
         (setf (gethash tls-stream (%peers))
               (list (usocket:host-to-hostname (first peer)) (second peer)))))))
 
@@ -230,15 +230,15 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
 or NIL.  The TLS client certificate (#42) is read once per connection."
   (let* ((conn (funcall (%h2-sym "GET-CONNECTION" :http2/core) stream))
          (net (ignore-errors
-               (funcall (%h2-sym "GET-NETWORK-STREAM" :http2/core) conn))))
+                (funcall (%h2-sym "GET-NETWORK-STREAM" :http2/core) conn))))
     (when net
-      (bt:with-lock-held (*peers-lock*)
+      (stack-concurrency:with-lock (*peers-guard*)
         (let ((entry (gethash net (%peers))))
           (when (and entry (null (cddr entry)))
             (multiple-value-bind (der verified)
                 (ignore-errors
-                 (cl-stack-ssl:ssl-peer-certificate
-                  (cl-stack-ssl:ssl-stream-handle net)))
+                  (cl-stack-ssl:ssl-peer-certificate
+                   (cl-stack-ssl:ssl-stream-handle net)))
               (setf entry (list (first entry) (second entry)
                                 :cert der :verified (and der verified t))
                     (gethash net (%peers)) entry)))

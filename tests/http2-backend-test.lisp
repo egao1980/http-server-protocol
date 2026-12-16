@@ -109,7 +109,7 @@
   (let* ((result nil)
          (args (let ((a (copy-list client-args))) (remf a :timeout) a))
          (client (find-symbol "RETRIEVE-URL" :http2/client))
-         (thread (bt2:make-thread
+         (thread (stack-concurrency:make-thread
                   (lambda ()
                     (setf result
                           (handler-case
@@ -121,7 +121,7 @@
                   :name "h2 fetch"))
          (deadline (+ (get-internal-real-time)
                       (* timeout internal-time-units-per-second))))
-    (loop while (and (bt2:thread-alive-p thread)
+    (loop while (and (stack-concurrency:thread-alive-p thread)
                      (< (get-internal-real-time) deadline))
           do (sleep 0.02))
     (if result (values-list result) :timeout)))
