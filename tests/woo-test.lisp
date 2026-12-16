@@ -165,7 +165,7 @@
                     :host "127.0.0.1" :port (free-port) :app #'contract-app
                     :log (make-broadcast-stream)))
            (returned nil)
-           (thread (bt2:make-thread
+           (thread (stack-concurrency:make-thread
                     (lambda ()
                       (srv:start server :background nil)
                       (setf returned t))
@@ -175,7 +175,7 @@
       (sleep 0.1)
       (check-streaming-ok (srv:server-port server))
       (srv:stop server)
-      (bt2:join-thread thread)
+      (stack-concurrency:join-thread thread)
       (ok returned "START returns after STOP")
       (ng (srv:running-p server))
       (ok (%port-free-p (srv:server-port server)) "listener closed")))
@@ -184,8 +184,8 @@
     (%with-woo (port)
       (ok (srv:running-p server))
       (let ((th (http-server-backend-woo::%thread server)))
-        (ok (bordeaux-threads:thread-alive-p th) "loop thread alive")
-        (bordeaux-threads:destroy-thread th))
+        (ok (stack-concurrency:thread-alive-p th) "loop thread alive")
+        (stack-concurrency:destroy-thread th))
       (loop repeat 100 while (srv:running-p server) do (sleep 0.01))
       (ng (srv:running-p server) "a dead loop is not running")))
 

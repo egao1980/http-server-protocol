@@ -248,11 +248,11 @@ from SERVER's client CA, or NIL."
     (mark-running server t)
     (unless background
       ;; Foreground: errors reach the caller; STOP from another thread ends it.
-      (setf (%thread server) (bt:current-thread))
+      (setf (%thread server) (stack-concurrency:current-thread))
       (%run-loop server fd)
       (return-from start server))
     (setf (%thread server)
-          (bt:make-thread
+          (stack-concurrency:make-thread
            (lambda ()
              (handler-case (%run-loop server fd)
                (error (e)
@@ -275,8 +275,8 @@ from SERVER's client CA, or NIL."
   ;; its thread (foreground: START returns).  The unwind closes the
   ;; listener and clears RUNNING-P.
   (let ((th (%thread server)))
-    (when (and th (not (eq th (bt:current-thread))) (bt:thread-alive-p th))
-      (ignore-errors (bt:interrupt-thread th (lambda () (throw '%stop nil))))
+    (when (and th (not (eq th (stack-concurrency:current-thread))) (stack-concurrency:thread-alive-p th))
+      (ignore-errors (stack-concurrency:interrupt-thread th (lambda () (throw '%stop nil))))
       (loop repeat 500
             while (server-running-p server)
             do (sleep 0.01)))

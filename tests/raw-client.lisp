@@ -34,37 +34,37 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
                                        :element-type '(unsigned-byte 8)
                                        :timeout timeout))
          (stream (usocket:socket-stream sock))
-         (lock (bt2:make-lock))
+         (lock (stack-concurrency:make-lock))
          (out (make-array 0 :element-type '(unsigned-byte 8)
                             :adjustable t :fill-pointer 0))
          (closed-p nil)
          (deadline (+ (get-internal-real-time)
                       (* timeout internal-time-units-per-second))))
-    (flet ((text () (bt2:with-lock-held (lock) (%octets->string out))))
+    (flet ((text () (stack-concurrency:with-lock (lock) (%octets->string out))))
       (unwind-protect
            (progn
              (write-sequence (map '(vector (unsigned-byte 8)) #'char-code request)
                              stream)
              (finish-output stream)
              (let ((reader
-                     (bt2:make-thread
+                     (stack-concurrency:make-thread
                       (lambda ()
                         (loop for byte = (handler-case (read-byte stream nil :eof)
                                            (error () :eof))
                               until (eq byte :eof)
-                              do (bt2:with-lock-held (lock)
+                              do (stack-concurrency:with-lock (lock)
                                    (vector-push-extend byte out))
                               finally (setf closed-p t)))
                       :name "raw-exchange reader")))
-               (loop while (and (bt2:thread-alive-p reader)
+               (loop while (and (stack-concurrency:thread-alive-p reader)
                                 (< (get-internal-real-time) deadline)
                                 (not (and until (funcall until (text)))))
                      do (when (and then-send (funcall then-when (text)))
                           (ignore-errors
-                           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
-                                                then-send)
-                                           stream)
-                           (finish-output stream))
+                            (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
+                                                 then-send)
+                                            stream)
+                            (finish-output stream))
                           (setf then-send nil))
                         (sleep 0.02))
                (values (text) closed-p)))
