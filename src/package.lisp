@@ -117,6 +117,7 @@
            #:request-body-decode-error
            #:request-body-unknown-charset
            #:request-body-charset
-           #:request-body-cause))
+           #:request-body-cause
+           #:match-client-cert))
 
 (in-package #:http-server-protocol)

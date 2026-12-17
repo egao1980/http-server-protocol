@@ -231,8 +231,8 @@ certificate (the router answers 403 otherwise)."))
    (target :initarg :target :reader mount-target
            :documentation "A ROUTER, or a Clack app that gets the rest of the path.")
    (client-cert :initarg :client-cert :initform nil :reader route-client-cert
-                :documentation "NIL, or :REQUIRED (see ROUTE).  Checked for a Clack app
-target; routes of a mounted ROUTER carry their own."))
+                :documentation "NIL, or :REQUIRED (see ROUTE).  Covers everything under the
+prefix: a Clack app target, and every route of a ROUTER target (#56)."))
   (:documentation "A sub-router or app under a path prefix."))
 
 (defmethod print-object ((m route-mount) stream)
@@ -336,7 +336,8 @@ ROUTE-CONFLICT with restart REPLACE-ROUTE (drop the old ones, add this)."
   "Mount TARGET (a ROUTER or a Clack app) under PREFIX (a template, may hold
 parameters). A sub-router's named routes are reachable as \"NAMESPACE:name\".
 A Clack app gets :SCRIPT-NAME = the prefix and :PATH-INFO = the rest.
-CLIENT-CERT :REQUIRED: a Clack app TARGET needs a verified client certificate."
+CLIENT-CERT :REQUIRED: everything under PREFIX needs a verified client
+certificate (a Clack app TARGET, and every route of a ROUTER TARGET)."
   (check-type namespace (or null string))
   (check-type client-cert (member nil :required))
   (let* ((prefix (if (and (> (length prefix) 1)
@@ -397,7 +398,10 @@ for every route, mounted sub-routers included, in definition order."
    (template :initarg :template :reader match-template
              :documentation "Full template, mount prefixes included.")
    (script-name :initarg :script-name :initform nil :reader match-script-name)
-   (path-info :initarg :path-info :initform nil :reader match-path-info))
+   (path-info :initarg :path-info :initform nil :reader match-path-info)
+   (client-cert :initarg :client-cert :initform nil :reader match-client-cert
+                :documentation "NIL, or :REQUIRED when the route or any mount on the
+way to it needs a verified client certificate."))
   (:documentation "Result of MATCH-ROUTE."))
 
 (defmethod print-object ((m route-match) stream)
@@ -454,18 +458,20 @@ NODE, in precedence order. ACC holds converted values, newest first."
         append (list (parameter-key p) v)))
 
 (defun %collect-matches (router segs k)
-  "Call K with (route params template script-segs path-info-segs) for each path
-match, descending into mounts."
-  (labels ((walk (router segs params prefix consumed)
+  "Call K with (route params template script-segs path-info-segs client-cert)
+for each path match, descending into mounts.  CLIENT-CERT is :REQUIRED when
+the target or any mount on the way needs a client certificate (#56)."
+  (labels ((walk (router segs params prefix consumed cert)
              (%walk (%router-root router) segs '()
                     (lambda (target acc rest)
-                      (let ((vals (reverse acc)))
+                      (let ((vals (reverse acc))
+                            (cert (or cert (route-client-cert target))))
                         (etypecase target
                           (route
                            (funcall k target
                                     (append params (%params-plist (route-segments target) vals))
                                     (%join-template prefix (route-template target))
-                                    nil nil))
+                                    nil nil cert))
                           (route-mount
                            (let ((params (append params
                                                  (%params-plist (mount-segments target) vals)))
@@ -473,36 +479,38 @@ match, descending into mounts."
                                  (used (ldiff segs rest)))
                              (if (typep (mount-target target) 'router)
                                  (walk (mount-target target) rest params prefix
-                                       (append consumed used))
+                                       (append consumed used) cert)
                                  (funcall k target params prefix
-                                          (append consumed used) rest))))))))))
-    (walk router segs '() "" '())))
+                                          (append consumed used) rest cert))))))))))
+    (walk router segs '() "" '() nil)))
 
 (defun %find-match (router method segs)
   "→ MATCH or NIL, and the allowed methods of the path matches."
   (let ((allowed '()) (any nil))
     (%collect-matches
-       router segs
-       (lambda (target params template consumed rest)
-         (let ((methods (if (typep target 'route) (route-methods target) t)))
-           (setf any t)
-           (if (%method-ok-p method methods)
-               (return-from %find-match
-                 (values
-                  (if (typep target 'route)
-                      (make-instance 'route-match :route target :params params
-                                                  :template template)
-                      (make-instance 'route-match
-                                     :route target :params params :template template
-                                     :script-name (format nil "~{/~A~}" consumed)
-                                     :path-info (format nil "~{/~A~}" rest)))
-                  nil t))
-               (setf allowed (if (or (eq allowed t) (eq methods t))
-                                 t
-                                 (union allowed
-                                        (if (member :get methods)
-                                            (adjoin :head methods)
-                                            methods))))))))
+     router segs
+     (lambda (target params template consumed rest cert)
+       (let ((methods (if (typep target 'route) (route-methods target) t)))
+         (setf any t)
+         (if (%method-ok-p method methods)
+             (return-from %find-match
+               (values
+                (if (typep target 'route)
+                    (make-instance 'route-match :route target :params params
+                                                :template template
+                                                :client-cert cert)
+                    (make-instance 'route-match
+                                   :route target :params params :template template
+                                   :script-name (format nil "~{/~A~}" consumed)
+                                   :path-info (format nil "~{/~A~}" rest)
+                                   :client-cert cert))
+                nil t))
+             (setf allowed (if (or (eq allowed t) (eq methods t))
+                               t
+                               (union allowed
+                                      (if (member :get methods)
+                                          (adjoin :head methods)
+                                          methods))))))))
     (values nil allowed any)))
 
 (defun match-route (router method path &key (decode t))
@@ -786,7 +794,7 @@ handler: 400. NOT-FOUND: a Clack app used for
                        :route.router router
                        env)))
       (when on-match (funcall on-match env match))
-      (when (and (eq (route-client-cert target) :required)
+      (when (and (eq (match-client-cert match) :required)
                  (not (client-cert-verified-p env)))
         (return-from router-app-call
           (list 403 '(:content-type "application/problem+json")

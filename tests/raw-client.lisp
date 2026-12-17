@@ -8,7 +8,7 @@
            #:check-streaming-ok #:check-late-abort #:check-early-500
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
-           #:check-connection-close
+           #:check-connection-close #:check-bad-framing
            #:read-request-body #:echo-summary #:check-echo-body))
 
 (in-package #:http-server-protocol/tests/raw)
@@ -345,6 +345,52 @@ a next request, sent after the reply, gets no answer."
       (rove:ok (search "connection: close" head) "it says close")
       (rove:ok (= 1 (count-of "HTTP/1.1" text)) "second request not served")
       (rove:ok closed-p "server closes the connection"))))
+
+;;; Request framing (#57, RFC 9112 6.3): a request whose length the server
+;;; cannot tell for sure is refused with 400 and the connection is closed;
+;;; the app never sees it, nor what follows on the connection.
+
+(defun %framing-request (path headers body)
+  (let ((crlf (%crlf)))
+    (format nil "POST ~A HTTP/1.1~A~{~A~A~}~A~A"
+            path crlf
+            (loop for h in (append '("Host: 127.0.0.1") headers) append (list h crlf))
+            crlf body)))
+
+(defparameter +bad-framing+
+  (let ((crlf (format nil "~c~c" #\return #\linefeed)))
+    `(("Content-Length and Transfer-Encoding"
+       ("Content-Length: 4" "Transfer-Encoding: chunked")
+       ,(format nil "0~A~AGET /ok HTTP/1.1~AHost: 127.0.0.1~AConnection: close~A~A"
+                crlf crlf crlf crlf crlf crlf))
+      ("two different Content-Length values"
+       ("Content-Length: 3" "Content-Length: 5") "abcde")
+      ;; RFC 9112 6.3 lets a server take identical ones as one; refused here
+      ;; (Woo answers 500 for them: see woo-test.lisp).
+      ("the same Content-Length twice"
+       ("Content-Length: 3" "Content-Length: 3") "abc")
+      ("Content-Length list with different values"
+       ("Content-Length: 3, 5") "abcde")
+      ("negative Content-Length" ("Content-Length: -5") "")
+      ("Content-Length with a sign" ("Content-Length: +3") "abc")
+      ("Content-Length not a number" ("Content-Length: 3x") "abc")
+      ("whitespace before the colon"
+       ("Content-Length: 3" "Transfer-Encoding : chunked") "abc")))
+  "(label headers body) requests every backend refuses.")
+
+(defun check-bad-framing (port &key except)
+  "Each +BAD-FRAMING+ request to /echo: 400, nothing else served, closed.
+EXCEPT: labels to leave out."
+  (loop for (label headers body) in +bad-framing+
+        unless (member label except :test #'string=)
+        do (multiple-value-bind (text closed-p)
+               (raw-exchange port (%framing-request "/echo" headers body) :timeout 3)
+             (rove:ok (eql 0 (search "HTTP/1.1 400" text)) (format nil "~A: 400" label))
+             (rove:ok (and (not (search "n=" text)) (not (search "partial" text)))
+                      (format nil "~A: app not called" label))
+             (rove:ok (= 1 (count-of "HTTP/1.1" text))
+                      (format nil "~A: one response" label))
+             (rove:ok closed-p (format nil "~A: connection closed" label)))))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns

@@ -188,3 +188,9 @@
 (deftest request-body-is-readable
   (%with-streaming-server (port log)
     (check-echo-body port)))
+
+;;; #57: conflicting or invalid length headers: 400 and close (RFC 9112 6.3).
+
+(deftest bad-framing-is-400-and-close
+  (%with-streaming-server (port log)
+    (check-bad-framing port)))

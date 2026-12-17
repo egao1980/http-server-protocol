@@ -128,7 +128,7 @@
 
 (defvar *h2-log* nil)
 
-(defmacro %with-h2 ((port) &body body)
+(defmacro %with-h2 ((port &rest backend-args) &body body)
   `(let ((dir (uiop:ensure-directory-pathname
                (merge-pathnames (format nil "h2-test-~36R/" (random (expt 36 6)))
                                 (uiop:temporary-directory)))))
@@ -143,7 +143,7 @@
                            :host "127.0.0.1" :port ,port
                            :ssl-cert cert :ssl-key key
                            :log *h2-log*
-                           :backend (make-http2-server-backend))))
+                           :backend (make-http2-server-backend ,@backend-args))))
              (declare (ignorable server))
              (unwind-protect (progn (sleep 0.2) ,@body)
                (http-server-protocol:stop server)
@@ -283,6 +283,44 @@
       (ok (and (eq :ok status) (eql 200 code)))
       (ok (search "addr=127.0.0.1 port=" body) ":remote-addr")
       (ok (not (search "port=NIL" body)) ":remote-port"))))
+
+;;; #58: the body is counted as DATA frames arrive; past the limit the
+;;; stream gets 413 and RST_STREAM, and the app never runs.
+
+(deftest h2-request-body-limit
+  (%with-h2 (port :max-request-body-bytes 1000)
+    (flet ((post (n)
+             (%fetch port "/echo" :method "POST"
+                                  :content (make-array n :element-type '(unsigned-byte 8)
+                                                         :initial-element 97)
+                                  :content-type "application/octet-stream"
+                                  :timeout 20)))
+      (multiple-value-bind (status body code) (post 1000)
+        (ok (and (eq :ok status) (eql 200 code)) "at the limit: 200")
+        (ok (search "n=1000 " body) "app read it"))
+      (multiple-value-bind (status body code) (post 1001)
+        (ok (not (and (eq :ok status) (eql 200 code))) "limit + 1: refused")
+        (ok (or (eql 413 code) (eq :error status)) "413 or reset")
+        (ok (not (and (stringp body) (search "n=" body))) "app not called"))
+      (multiple-value-bind (status body code) (post (* 4 1024 1024))
+        (ok (or (eql 413 code) (eq :error status)) "4 MiB: 413 or reset")
+        (ok (not (and (stringp body) (search "n=" body))) "app not called"))
+      (multiple-value-bind (status body code) (%fetch port "/ok")
+        (ok (and (eq :ok status) (eql 200 code) (equal "partial done" body))
+            "server still answers")))))
+
+;;; #59: the :method pseudo-header is not interned; unknown methods get 501.
+
+(deftest h2-unknown-method-not-interned
+  (%with-h2 (port)
+    (let ((name (format nil "ZZZ-~36R" (random (expt 36 10)))))
+      (multiple-value-bind (status body code) (%fetch port "/ok" :method name)
+        (declare (ignore body))
+        (ok (and (eq :ok status) (eql 501 code)) "unknown method: 501"))
+      (ok (null (find-symbol name :keyword)) "no keyword made"))
+    (multiple-value-bind (status body code) (%fetch port "/echo" :method "PUT"
+                                                                 :content "abc")
+      (ok (and (eq :ok status) (eql 200 code) (search "n=3 " body)) "PUT: 200"))))
 
 ;;; #42: optional client certificate at the listener, required per route.
 ;;; curl presents the client certificate (the http2 Lisp client cannot).

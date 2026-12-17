@@ -150,7 +150,7 @@ Read it with the protocol's reader, once:
 
 The env carries `:ssl-client-cert` (the peer certificate as DER octets, or NIL) and `:ssl-client-verified` (T when it chains to the CA). Read them with `env-client-cert` / `client-cert-verified-p`. The certificate is not parsed here (no X.509 in crypto-protocol yet). Contexts get cl-stack-ssl's TLS defaults. HTTP/2 needs http2 >= 2.1.19.
 
-Per route: `:client-cert :required` on `add-route` or `mount`. Without a verified client certificate the router answers 403 `application/problem+json` (RFC 9457).
+Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it covers everything under the prefix, the routes of a mounted router included (`match-client-cert` on the match). Without a verified client certificate the router answers 403 `application/problem+json` (RFC 9457).
 
 ```lisp
 (serve app :port 8443 :ssl-cert "server.crt" :ssl-key "server.key"
@@ -161,6 +161,9 @@ Per route: `:client-cert :required` on `add-route` or `mount`. Without a verifie
 
 ## Changes
 
+- `http-server-protocol` 0.9.0: `:client-cert :required` on a mount of a router covers its routes (they were served without a certificate); `match-client-cert` (#56).
+- `http-server-backend-hunchentoot` 0.6.2: a request with both `Content-Length` and `Transfer-Encoding`, more than one `Content-Length`, a length that is not plain digits, or a header name with whitespace gets 400 and the connection closes; the app is not called (#57, RFC 9112 6.3). Hunchentoot / Clack internals listed in one place and checked at load; `.asd` asks for Hunchentoot 1.3.1 and clack-handler-hunchentoot 0.5.0 (#60).
+- `http-server-backend-http2` 0.7.0: `:max-request-body-bytes` on `make-http2-server-backend` (default `*max-request-body-bytes*`): past it the stream gets 413 and `RST_STREAM`, nothing more is buffered and the app does not run (#58). A method other than GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS, CONNECT, TRACE gets 501 and is not interned (#59).
 - `http-server-protocol` 0.7.0: `:client-cert :required` on routes and mounts (403 problem+json), `env-client-cert`, `client-cert-verified-p`, `route-client-cert` (#42).
 - `http-server-backend-http2` 0.6.0: request bodies: `:raw-body`, `:content-length`, `:content-type` (#41); `:remote-addr` / `:remote-port`; `:ssl-client-ca` / `:ssl-client-verify`, peer certificate in the env (#42). Needs http2 >= 2.1.19, cl-stack-ssl >= 3.5.9.10.
 - `http-server-backend-woo` 0.6.1: needs woo 0.12.1 (egao1980/woo, O_NONBLOCK fix: no reply after a read that filled the buffer, #43) and fast-http 0.3.1 (a request pipelined after a chunked body, #36). Test client: `status-line` waits again after an early `wait-for-input` return (flaky burst test, #45).

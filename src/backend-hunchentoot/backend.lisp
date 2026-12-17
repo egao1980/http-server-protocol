@@ -3,6 +3,56 @@
 ;;; Uses clack.handler.hunchentoot's acceptor class + hunchentoot:start/stop
 ;;; so BACKGROUND works (clack.handler.hunchentoot:run joins the accept thread).
 
+;;; Internals (#60).  This backend overrides Hunchentoot's accept loop and
+;;; request handling, so it needs these non-exported names of Hunchentoot
+;;; 1.3.1 and clack-handler-hunchentoot 0.5.0 (the versions the .asd asks
+;;; for).  They are all listed here.  An update that drops a function or a
+;;; class fails the load with the list; slots and special variables have
+;;; no portable check and are listed only.  The way out is the first-party
+;;; backend (#49).
+
+(defparameter +internals+
+  '(("HUNCHENTOOT" "URI" :slot)                   ; STACK-REQUEST (#29)
+    ("HUNCHENTOOT" "QUERY-STRING" :slot)
+    ("HUNCHENTOOT" "*CLOSE-HUNCHENTOOT-STREAM*" :variable) ; unread body (#35)
+    ("HUNCHENTOOT" "*FINISH-PROCESSING-SOCKET*" :variable)
+    ("HUNCHENTOOT" "*HEADERS-SENT*" :variable)      ; response errors (#16)
+    ("HUNCHENTOOT" "*HUNCHENTOOT-STREAM*" :variable) ; chunked body end (#41)
+    ("HUNCHENTOOT" "INPUT-CHUNKING-P" :function)
+    ("HUNCHENTOOT" "ACCEPTOR-LISTEN-SOCKET" :function) ; accept loop (#20)
+    ("HUNCHENTOOT" "ACCEPTOR-SHUTDOWN-LOCK" :function)
+    ("HUNCHENTOOT" "ACCEPTOR-SHUTDOWN-P" :function)
+    ("HUNCHENTOOT" "ACCEPTOR-TASKMASTER" :function)
+    ("HUNCHENTOOT" "SET-TIMEOUTS" :function)
+    ("HUNCHENTOOT" "WITH-LOCK-HELD" :function)
+    ("CLACK.HANDLER.HUNCHENTOOT" "CLACK-ACCEPTOR" :class)
+    ("CLACK.HANDLER.HUNCHENTOOT" "CLACK-SSL-ACCEPTOR" :class)
+    ("CLACK.HANDLER.HUNCHENTOOT" "ACCEPTOR-APP" :function)
+    ("CLACK.HANDLER.HUNCHENTOOT" "ACCEPTOR-DEBUG" :function)
+    ("CLACK.HANDLER.HUNCHENTOOT" "ACCEPTOR-HANDLE-REQUEST" :function))
+  "(package name kind) of each Hunchentoot / Clack internal this backend uses.")
+
+(defun %missing-internals ()
+  "The +INTERNALS+ entries the loaded Hunchentoot and Clack lack."
+  (remove-if (lambda (entry)
+               (destructuring-bind (package name kind) entry
+                 (multiple-value-bind (symbol status)
+                     (and (find-package package) (find-symbol name package))
+                   (and status
+                        (ecase kind
+                          ((:slot :variable) t)
+                          (:function (fboundp symbol))
+                          (:class (find-class symbol nil)))))))
+             +internals+))
+
+(let ((missing (%missing-internals)))
+  (when missing
+    (cerror "Load the backend anyway."
+            "http-server-backend-hunchentoot: this Hunchentoot or Clack lacks ~
+~{~{~A::~A~*~}~^, ~} (tested with Hunchentoot 1.3.1, ~
+clack-handler-hunchentoot 0.5.0)"
+            missing)))
+
 (defclass hunchentoot-backend (http-server-backend)
   ((max-thread-count :initarg :max-thread-count :initform nil
                      :reader backend-max-thread-count)
@@ -315,8 +365,51 @@ close frees what is left."
     (catch '%abort-connection
       (call-next-method))))
 
+;;; Request framing (#57, RFC 9112 6.3).  Hunchentoot 1.3.1 serves a
+;;; request with both Content-Length and Transfer-Encoding (chunked wins:
+;;; the rest runs as a second request), joins duplicate Content-Length
+;;; values with ",", passes a negative one on, and keeps a header name with
+;;; a space before the colon as another header.  Behind a proxy that reads
+;;; the length the other way, that is request smuggling.  Here such a
+;;; request gets 400 and the connection closes; the app is not called.
+
+(defun %token-char-p (char)
+  (or (alphanumericp char) (find char "!#$%&'*+-.^_`|~")))
+
+(defun %framing-problem (headers)
+  "Why HEADERS (Hunchentoot's HEADERS-IN alist) leave the request length
+unclear, or NIL."
+  (let ((length (cdr (assoc :content-length headers)))
+        (te (assoc :transfer-encoding headers)))
+    (cond
+      ((find-if-not (lambda (name)
+                      (let ((s (string name)))
+                        (and (plusp (length s)) (every #'%token-char-p s))))
+                    headers :key #'car)
+       "bad header name")
+      ((and length te) "Content-Length with Transfer-Encoding")
+      ((null length) nil)
+      ((not (and (stringp length)
+                 (plusp (length length))
+                 (every #'digit-char-p length)))
+       "bad or repeated Content-Length"))))
+
+(defun %refuse-framing (acceptor problem)
+  "400, Connection: close, without the app."
+  (hunchentoot:acceptor-log-message acceptor :warning "400: ~A" problem)
+  (setf *%exchange* (%make-exchange nil nil nil)
+        (%exchange-close *%exchange*) t
+        (hunchentoot:return-code*) hunchentoot:+http-bad-request+
+        (hunchentoot:content-type*) "text/plain"
+        (hunchentoot:header-out :connection) "close")
+  "Bad Request")
+
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
+  (let ((problem (%framing-problem (hunchentoot:headers-in request))))
+    (when problem
+      (return-from hunchentoot:acceptor-dispatch-request
+        (%refuse-framing acceptor problem))))
   (let ((app (clack.handler.hunchentoot::acceptor-app acceptor))
         (env (%peer-env
               (clack.handler.hunchentoot::acceptor-handle-request acceptor request)))

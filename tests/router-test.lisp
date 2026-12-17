@@ -474,3 +474,33 @@
       (ok (equalp der (srv:env-client-cert (list :ssl-client-cert der)))))
     (ok (signals (srv:add-route r "/bad" (%named "bad") :client-cert :maybe)
                  'type-error))))
+
+(deftest router-client-cert-on-router-mount
+  ;; #56: :client-cert :required on a mount of a ROUTER covers every route
+  ;; under it, nested mounts included.
+  (let* ((outer (srv:make-router))
+         (inner (srv:make-router))
+         (deep (srv:make-router))
+         (app (srv:router-app outer))
+         (der (make-array 3 :element-type '(unsigned-byte 8) :initial-contents '(48 1 2))))
+    (srv:add-route inner "/secret" (%named "secret"))
+    (srv:add-route deep "/x" (%named "x"))
+    (srv:mount inner "/deep" deep)
+    (srv:mount outer "/admin" inner :client-cert :required)
+    (srv:add-route outer "/open" (%named "open"))
+    (flet ((call (path &rest keys)
+             (funcall app (list* :request-method :get :request-uri path
+                                 :path-info path keys))))
+      (ok (= 403 (first (call "/admin/secret"))) "router mount: 403 without one")
+      (ok (= 403 (first (call "/admin/secret" :ssl-client-cert der
+                                              :ssl-client-verified nil)))
+          "router mount: 403 unverified")
+      (ok (= 200 (first (call "/admin/secret" :ssl-client-cert der
+                                              :ssl-client-verified t)))
+          "router mount: verified")
+      (ok (= 403 (first (call "/admin/deep/x"))) "nested mount: 403")
+      (ok (= 200 (first (call "/admin/deep/x" :ssl-client-cert der
+                                              :ssl-client-verified t))))
+      (ok (= 200 (first (call "/open"))) "outside the mount: open")
+      (ok (eq :required (srv:match-client-cert (srv:match-route outer :get "/admin/secret"))))
+      (ng (srv:match-client-cert (srv:match-route outer :get "/open"))))))
