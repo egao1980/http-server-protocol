@@ -8,16 +8,22 @@
 (defclass http2-server-backend (http-server-protocol:http-server-backend)
   ((ssl-client-ca :initarg :ssl-client-ca :initform nil :reader backend-ssl-client-ca)
    (ssl-client-verify :initarg :ssl-client-verify :initform nil
-                      :reader backend-ssl-client-verify))
+                      :reader backend-ssl-client-verify)
+   (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
+                           :reader backend-max-request-body-bytes))
   (:documentation "SSL-CLIENT-CA: PEM file of the CAs a TLS client certificate must
 come from.  SSL-CLIENT-VERIFY: :REQUIRED (the default with a CA; a handshake
-without one fails) or :OPTIONAL (asked for and verified when sent)."))
+without one fails) or :OPTIONAL (asked for and verified when sent).
+MAX-REQUEST-BODY-BYTES: request body octets a stream may send; past it the
+stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit."))
 
 (defclass http2-server (http-server-protocol:http-server)
   ((ssl-cert :initarg :ssl-cert :initform nil :accessor http2-server-ssl-cert)
    (ssl-key :initarg :ssl-key :initform nil :accessor http2-server-ssl-key)
    (ssl-client-ca :initarg :ssl-client-ca :initform nil :reader %ssl-client-ca)
    (ssl-client-verify :initarg :ssl-client-verify :initform nil :reader %ssl-client-verify)
+   (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
+                           :reader %max-request-body-bytes)
    (handler :initform nil :accessor http2-server-handler)
    (backlog :initarg :backlog :initform nil :reader %backlog)
    (log :initarg :log :initform nil :accessor http2-server-log
@@ -34,16 +40,27 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
 (defgeneric http2-stream-connect-dispatched-p (stream))
 (defgeneric (setf http2-stream-connect-dispatched-p) (value stream))
 
+(defgeneric http2-stream-body-octets (stream))
+(defgeneric (setf http2-stream-body-octets) (value stream))
+(defgeneric http2-stream-body-refused-p (stream))
+(defgeneric (setf http2-stream-body-refused-p) (value stream))
+
 (defun make-http2-server-backend (&key ssl-client-ca
-                                     (ssl-client-verify (and ssl-client-ca :required)))
-  "SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS (see HTTP2-SERVER-BACKEND)."
+                                    (ssl-client-verify (and ssl-client-ca :required))
+                                    (max-request-body-bytes
+                                     http-server-protocol:*max-request-body-bytes*))
+  "SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS (see HTTP2-SERVER-BACKEND).
+MAX-REQUEST-BODY-BYTES: body limit per stream (default
+HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
   (check-type ssl-client-verify (member nil :optional :required))
+  (check-type max-request-body-bytes (or null (integer 0)))
   (when (and ssl-client-verify (null ssl-client-ca))
     (error 'http-server-protocol:http-server-start-error
            :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
   (make-instance 'http2-server-backend
                  :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
-                 :ssl-client-verify ssl-client-verify))
+                 :ssl-client-verify ssl-client-verify
+                 :max-request-body-bytes max-request-body-bytes))
 
 (defun use-http2-server-backend ()
   (setf http-server-protocol:*http-server-backend* (make-http2-server-backend)))
@@ -143,7 +160,9 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
                                  :accessor http2-stream-request-headers)
                 (protocol :initform nil :accessor http2-stream-protocol)
                 (connect-dispatched-p :initform nil
-                                      :accessor http2-stream-connect-dispatched-p))
+                                      :accessor http2-stream-connect-dispatched-p)
+                (body-octets :initform 0 :accessor http2-stream-body-octets)
+                (body-refused-p :initform nil :accessor http2-stream-body-refused-p))
                (:default-initargs :request-headers (make-hash-table :test 'equal)))))
     (eval `(defmethod ,get-settings append ((connection http2-connect-connection))
              '((:enable-connect-protocol . 1))))
@@ -163,14 +182,24 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
                       value)))))
     (eval `(defmethod ,process-end :after (connection (stream http2-connect-stream))
              (declare (ignore connection))
-             (when (and (connect-method-p (,get-method stream))
-                        (string-equal (http2-stream-protocol stream) "websocket")
-                        (not (http2-stream-connect-dispatched-p stream)))
-               (%dispatch-clack stream :connect-p t))))
+             (cond
+               ((and (connect-method-p (,get-method stream))
+                     (string-equal (http2-stream-protocol stream) "websocket")
+                     (not (http2-stream-connect-dispatched-p stream)))
+                (%dispatch-clack stream :connect-p t))
+               ;; A declared length past the limit: refuse before any DATA.
+               ((%over-limit-p stream (%declared-length stream))
+                (%refuse-body stream)))))
     (eval `(defmethod ,peer-ends ((stream http2-connect-stream))
-             (if (http2-stream-connect-dispatched-p stream)
-                 nil
-                 (%dispatch-clack stream :connect-p nil))))
+             (cond
+               ((http2-stream-body-refused-p stream)
+                (funcall (%h2-sym "CLOSE-HTTP2-STREAM" :http2/core) stream :refused))
+               ((http2-stream-connect-dispatched-p stream) nil)
+               (t (%dispatch-clack stream :connect-p nil)))))
+    (eval `(defmethod ,(%h2-sym "APPLY-DATA-FRAME" :http2/core) :around
+             ((stream http2-connect-stream) data start end)
+             (declare (ignore data))
+             (%apply-body-data stream (- end start) #'call-next-method)))
     (let ((base (symbol-value
                  (or (find-symbol "*VANILLA-SERVER-DISPATCHER*" :http2/server)
                      (find-symbol "*VANILLA-SERVER-DISPATCHER*" :http2/server/shared))))
@@ -206,6 +235,76 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
 (defun %raw-body (body)
   (funcall (%h2-sym "MAKE-IN-MEMORY-INPUT-STREAM" :flexi-streams)
            (or body (make-array 0 :element-type '(unsigned-byte 8)))))
+
+;;; Body limit (#58).  http2's BODY-COLLECTING-MIXIN keeps every DATA frame
+;;; and credits the windows for it, and the app runs only at END_STREAM.
+;;; Here each stream counts its octets; past the server's limit (or with a
+;;; declared Content-Length past it) the stream gets 413 and RST_STREAM
+;;; NO_ERROR (RFC 9113 8.1), the app does not run, and later DATA is
+;;; dropped, crediting only the connection window.  The stream stays in
+;;; http2's table until the client ends or resets it: http2 2.2.0 treats
+;;; DATA on a stream it no longer holds as a connection error.
+
+(defun %body-limit (stream)
+  (let ((server (http2-connect-server
+                 (funcall (%h2-sym "GET-CONNECTION" :http2/core) stream))))
+    (and server (%max-request-body-bytes server))))
+
+(defun %declared-length (stream)
+  (let ((value (header-map-get (http2-stream-request-headers stream) "content-length")))
+    (and (stringp value)
+         (plusp (length value))
+         (every #'digit-char-p value)
+         (parse-integer value))))
+
+(defun %over-limit-p (stream octets)
+  (let ((limit (%body-limit stream)))
+    (and limit octets (> octets limit))))
+
+(defun %credit-connection (stream octets)
+  (when (plusp octets)
+    (funcall (%h2-sym "WRITE-WINDOW-UPDATE-FRAME" :http2/core)
+             (funcall (%h2-sym "GET-CONNECTION" :http2/core) stream)
+             octets)))
+
+(defun %refuse-body (stream)
+  "413 and RST_STREAM NO_ERROR, once."
+  (unless (http2-stream-body-refused-p stream)
+    (setf (http2-stream-body-refused-p stream) t)
+    (let ((conn (funcall (%h2-sym "GET-CONNECTION" :http2/core) stream)))
+      (handler-case
+          (progn
+            (%send-full-response stream 413 '(:content-type "text/plain")
+                                 '("Payload Too Large") nil (lambda ()))
+            (funcall (%h2-sym "WRITE-RST-STREAM-FRAME" :http2/core)
+                     stream 0)
+            (funcall (%h2-sym "FLUSH-HTTP2-DATA" :http2/core) conn))
+        (error (e) (%log-app-error conn e nil))))))
+
+(defun %apply-body-data (stream octets next)
+  "Count OCTETS of DATA on STREAM; NEXT collects them while under the limit."
+  (cond
+    ((http2-stream-body-refused-p stream)
+     (%credit-connection stream octets))
+    ((%over-limit-p stream (+ (http2-stream-body-octets stream) octets))
+     (%credit-connection stream octets)
+     (%refuse-body stream))
+    (t
+     (incf (http2-stream-body-octets stream) octets)
+     (funcall next))))
+
+;;; Request method (#59).  :method is client text: only the methods below
+;;; become keywords; anything else gets 501 and is never interned.
+
+(defparameter +methods+
+  '(:get :head :post :put :delete :patch :options :connect :trace)
+  "Methods the backend passes to the app (RFC 9110 9, RFC 5789).")
+
+(defun %method-keyword (method)
+  "METHOD (http2's string) as one of +METHODS+, or NIL."
+  (if (stringp method)
+      (find method +methods+ :test #'string=)
+      method))
 
 ;;; Peer address.  The connection only sees the TLS stream; the accepted
 ;;; socket is noted per TLS stream when the dispatcher makes it.
@@ -257,9 +356,7 @@ or NIL.  The TLS client certificate (#42) is read once per connection."
          (peer (%peer stream)))
     (multiple-value-bind (path-info query) (%split-path-query path)
       (multiple-value-bind (server-name server-port) (%split-authority authority)
-        (list :request-method (if (stringp method)
-                                  (intern (string-upcase method) :keyword)
-                                  method)
+        (list :request-method (%method-keyword method)
               :script-name ""
               :path-info path-info
               :query-string query
@@ -423,15 +520,18 @@ connection threads."
          (late nil)
          (head-sent (lambda () (setf late t))))
     (handler-case
-        (let ((response (funcall app (%clack-env stream :connect-p connect-p))))
-          (etypecase response
-            (function
-             (funcall response (if connect-p
-                                   (%connect-responder stream head-sent)
-                                   (%http-responder stream head-sent))))
-            (cons
-             (destructuring-bind (status headers &optional body) response
-               (%send-full-response stream status headers body connect-p head-sent)))))
+        (if (null (%method-keyword (funcall (%h2-sym "GET-METHOD" :http2/core) stream)))
+            (%send-full-response stream 501 '(:content-type "text/plain")
+                                 '("Not Implemented") connect-p head-sent)
+            (let ((response (funcall app (%clack-env stream :connect-p connect-p))))
+              (etypecase response
+                (function
+                 (funcall response (if connect-p
+                                       (%connect-responder stream head-sent)
+                                       (%http-responder stream head-sent))))
+                (cons
+                 (destructuring-bind (status headers &optional body) response
+                   (%send-full-response stream status headers body connect-p head-sent))))))
       (error (e)
         (%log-app-error conn e late)
         (cond
@@ -446,7 +546,8 @@ connection threads."
                  :host host :port port :app app :log log :backlog backlog
                  :ssl-cert ssl-cert :ssl-key ssl-key
                  :ssl-client-ca (backend-ssl-client-ca backend)
-                 :ssl-client-verify (backend-ssl-client-verify backend)))
+                 :ssl-client-verify (backend-ssl-client-verify backend)
+                 :max-request-body-bytes (backend-max-request-body-bytes backend)))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))
   (declare (ignore background))
