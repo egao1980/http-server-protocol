@@ -170,6 +170,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 ## Changes
 
 - `http-server-protocol` 0.9.0: `:client-cert :required` on a mount of a router covers its routes (they were served without a certificate); `match-client-cert` (#56).
+- `http-server-backend-woo` 0.6.3 requires Woo 0.12.2. Repeated `Content-Length` fields, even identical ones, get a single 400 response and the connection closes before the application runs (#63).
 - `http-server-backend-hunchentoot` 0.6.2: a request with both `Content-Length` and `Transfer-Encoding`, more than one `Content-Length`, a length that is not plain digits, or a header name with whitespace gets 400 and the connection closes; the app is not called (#57, RFC 9112 6.3). Hunchentoot / Clack internals listed in one place and checked at load; `.asd` asks for Hunchentoot 1.3.1 and clack-handler-hunchentoot 0.5.0 (#60).
 - `http-server-backend-http2` 0.7.0: `:max-request-body-bytes` on `make-http2-server-backend` (default `*max-request-body-bytes*`): past it the stream gets 413 and `RST_STREAM`, nothing more is buffered and the app does not run (#58). A method other than GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS, CONNECT, TRACE gets 501 and is not interned (#59).
 - `http-server-protocol` 0.7.0: `:client-cert :required` on routes and mounts (403 problem+json), `env-client-cert`, `client-cert-verified-p`, `route-client-cert` (#42).

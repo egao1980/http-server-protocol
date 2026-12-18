@@ -365,8 +365,7 @@ a next request, sent after the reply, gets no answer."
                 crlf crlf crlf crlf crlf crlf))
       ("two different Content-Length values"
        ("Content-Length: 3" "Content-Length: 5") "abcde")
-      ;; RFC 9112 6.3 lets a server take identical ones as one; refused here
-      ;; (Woo answers 500 for them: see woo-test.lisp).
+      ;; Refuse identical lengths consistently on both backends.
       ("the same Content-Length twice"
        ("Content-Length: 3" "Content-Length: 3") "abc")
       ("Content-Length list with different values"
@@ -378,11 +377,9 @@ a next request, sent after the reply, gets no answer."
        ("Content-Length: 3" "Transfer-Encoding : chunked") "abc")))
   "(label headers body) requests every backend refuses.")
 
-(defun check-bad-framing (port &key except)
-  "Each +BAD-FRAMING+ request to /echo: 400, nothing else served, closed.
-EXCEPT: labels to leave out."
+(defun check-bad-framing (port)
+  "Each +BAD-FRAMING+ request to /echo: 400, nothing else served, closed."
   (loop for (label headers body) in +bad-framing+
-        unless (member label except :test #'string=)
         do (multiple-value-bind (text closed-p)
                (raw-exchange port (%framing-request "/echo" headers body) :timeout 3)
              (rove:ok (eql 0 (search "HTTP/1.1 400" text)) (format nil "~A: 400" label))
