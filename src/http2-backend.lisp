@@ -290,10 +290,12 @@ HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
         (error (e) (%log-app-error conn e nil))))))
 
 (defun %apply-body-data (stream octets next)
-  "Count OCTETS of DATA on STREAM; NEXT collects them while under the limit."
+  "Limit request bodies. After CONNECT dispatch, DATA belongs to the tunnel."
   (cond
     ((http2-stream-body-refused-p stream)
      (%credit-connection stream octets))
+    ((http2-stream-connect-dispatched-p stream)
+     (funcall next))
     ((%over-limit-p stream (+ (http2-stream-body-octets stream) octets))
      (%credit-connection stream octets)
      (%refuse-body stream))
