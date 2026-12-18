@@ -13,4 +13,5 @@
            #:http2-connect-connection
            #:http2-connect-stream
            #:http2-stream-protocol
-           #:http2-stream-request-headers))
+           #:http2-stream-request-headers
+           #:http2-stream-request-header-list))

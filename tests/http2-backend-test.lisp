@@ -56,31 +56,29 @@
               (skip "could not instantiate http2-connect-connection")
               (ok (eql 1 (cdr (assoc :enable-connect-protocol settings)))))))))
 
-(deftest add-header-accepts-protocol-pseudo
-  (if (not (http2-server-available-p))
-      (skip "http2/server/threaded not loadable")
+(deftest stream-request-headers
+  (if (http2-server-available-p)
       (progn
         (ensure-http2-connect-classes)
-        (let* ((add (find-symbol "ADD-HEADER" :http2/core))
-               (conn (ignore-errors
-                       (make-instance 'http2-connect-connection
-                                      :app (lambda (env)
-                                             (declare (ignore env))
-                                             '(200 nil nil)))))
-               (stream (and conn
-                            (ignore-errors
-                              (make-instance 'http2-connect-stream
-                                             :connection conn)))))
-          (if (not (and add stream))
-              (skip "could not instantiate http2-connect-stream")
-              (progn
-                (funcall add conn stream :protocol "websocket")
-                (ok (equal "websocket" (http2-stream-protocol stream)))
-                (funcall add conn stream ":protocol" "websocket")
-                (ok (equal "websocket" (http2-stream-protocol stream)))
-                (ok (equal "websocket"
-                           (gethash "protocol"
-                                    (http2-stream-request-headers stream))))))))))
+        (let* ((conn (make-instance 'http2-connect-connection :app #'identity))
+               (stream (make-instance 'http2-connect-stream :connection conn))
+               (headers (http2-stream-request-headers stream)))
+          (flet ((add (name value)
+                   (uiop:symbol-call :http2/core :add-header conn stream name value)))
+            (add :protocol "websocket")
+            (ok (equal "websocket" (http2-stream-protocol stream)))
+            (add ":protocol" "websocket")
+            (ok (equal "websocket" (http2-stream-protocol stream)))
+            (ok (equal "websocket" (gethash "protocol" headers)))
+            (ok (null (http2-stream-request-header-list stream)))
+            (add "x-tag" "2")
+            (add "x-id" "a")
+            (add "x-tag" "1")
+            (ok (equal "1" (gethash "x-tag" headers)))
+            (let ((fields '(("x-tag" . "2") ("x-id" . "a") ("x-tag" . "1"))))
+              (ok (equal fields (http2-stream-request-header-list stream)))
+              (ok (equal fields (http2-stream-request-header-list stream)))))))
+      (skip "http2/server/threaded not loadable")))
 
 ;;; Response-error contract over HTTP/2 (#19).  HTTP/2 has no "close the
 ;;; connection mid-body": the protocol equivalent is RST_STREAM.  Late

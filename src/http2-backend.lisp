@@ -36,7 +36,19 @@ stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit.")
 (defgeneric http2-connect-server (connection))
 (defgeneric http2-stream-protocol (stream))
 (defgeneric (setf http2-stream-protocol) (value stream))
-(defgeneric http2-stream-request-headers (stream))
+(defclass request-header-store ()
+  ((request-headers :initarg :request-headers :initform (make-hash-table :test 'equal)
+                    :accessor http2-stream-request-headers)
+   (reversed-fields :initform nil :accessor reversed-request-fields)))
+
+(defun %record-request-header (stream name value)
+  (push (cons name value) (reversed-request-fields stream))
+  (setf (gethash name (http2-stream-request-headers stream)) value))
+
+(defun http2-stream-request-header-list (stream)
+  "Ordinary request fields as (name . value) pairs in wire order, including
+repeats. Pseudo-headers are handled separately. Treat the pairs as read-only."
+  (reverse (reversed-request-fields stream)))
 (defgeneric http2-stream-connect-dispatched-p (stream))
 (defgeneric (setf http2-stream-connect-dispatched-p) (value stream))
 
@@ -155,15 +167,12 @@ HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
                (:documentation
                 "H2 server connection that advertises ENABLE_CONNECT_PROTOCOL."))))
     (unless (find-class 'http2-connect-stream nil)
-      (eval `(defclass http2-connect-stream (,server-stream ,header-m ,body-m)
-               ((request-headers :initarg :request-headers
-                                 :accessor http2-stream-request-headers)
-                (protocol :initform nil :accessor http2-stream-protocol)
+      (eval `(defclass http2-connect-stream (,server-stream ,header-m ,body-m request-header-store)
+               ((protocol :initform nil :accessor http2-stream-protocol)
                 (connect-dispatched-p :initform nil
                                       :accessor http2-stream-connect-dispatched-p)
                 (body-octets :initform 0 :accessor http2-stream-body-octets)
-                (body-refused-p :initform nil :accessor http2-stream-body-refused-p))
-               (:default-initargs :request-headers (make-hash-table :test 'equal)))))
+                (body-refused-p :initform nil :accessor http2-stream-body-refused-p)))))
     (eval `(defmethod ,get-settings append ((connection http2-connect-connection))
              '((:enable-connect-protocol . 1))))
     (eval `(defmethod ,add-header (connection (stream http2-connect-stream) name value)
@@ -178,8 +187,7 @@ HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
                ((keywordp name)
                 (call-next-method))
                (t
-                (setf (gethash name (http2-stream-request-headers stream))
-                      value)))))
+                (%record-request-header stream name value)))))
     (eval `(defmethod ,process-end :after (connection (stream http2-connect-stream))
              (declare (ignore connection))
              (cond
