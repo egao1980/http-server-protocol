@@ -111,6 +111,14 @@ Worker cap. Hunchentoot runs one thread per connection. Over `max-thread-count` 
 
 Woo serves every connection from one libev loop: no per-connection threads, no cap. HTTP/2 runs one thread per connection with no cap.
 
+## Repeated HTTP/2 request headers
+
+On a backend stream, `http2-stream-request-header-list` returns ordinary
+request fields as an alist in arrival order. Two `x-tag` values appear as
+two pairs. Treat the pairs as read-only. Pseudo-headers are separate.
+For a single lookup, `http2-stream-request-headers` still returns a hash
+table containing the last value for each name.
+
 ## Request body
 
 Every backend gives the app `:raw-body` (a binary input stream), `:content-length` (NIL for a chunked body) and `:content-type` (#41). The stream ends at the end of the body, also for a chunked one. HTTP/2 collects the stream's DATA frames before the app runs and credits flow-control windows as they arrive; it needs http2 >= 2.1.18 for a client sending an empty body or one past the windows. `tests/raw-client.lisp` `check-echo-body` runs the same checks (small and 2 MiB, Content-Length and chunked) on Hunchentoot and Woo.
