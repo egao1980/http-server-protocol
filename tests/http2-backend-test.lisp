@@ -307,6 +307,30 @@
         (ok (and (eq :ok status) (eql 200 code) (equal "partial done" body))
             "server still answers")))))
 
+(deftest h2-tunnel-data-has-no-request-body-limit
+  (if (http2-server-available-p)
+      (progn
+        (ensure-http2-connect-classes)
+        (let* ((tunnel nil)
+               (server (make-instance 'http2-server :max-request-body-bytes 2))
+               (connection (make-instance 'http2-connect-connection
+                                          :server server
+                                          :network-stream (make-broadcast-stream)
+                                          :app (lambda (env)
+                                                 (setf tunnel (getf env :raw-body))
+                                                 (constantly nil))))
+               (stream (make-instance 'http2-connect-stream :connection connection
+                                                            :stream-id 1 :method "CONNECT"))
+               (data (%octets-of "abcd")))
+          (uiop:symbol-call :http2/core :add-header connection stream :protocol "websocket")
+          (uiop:symbol-call :http2/core :process-end-headers connection stream)
+          (ok (eq stream tunnel) "dispatched at the end of headers")
+          (uiop:symbol-call :http2/core :apply-data-frame stream data 0 2)
+          (uiop:symbol-call :http2/core :apply-data-frame stream data 2 4)
+          (ok (equalp data (uiop:symbol-call :http2/core :get-body stream))
+              "both DATA frames reach the tunnel")))
+      (skip "http2/server/threaded not loadable")))
+
 ;;; #59: the :method pseudo-header is not interned; unknown methods get 501.
 
 (deftest h2-unknown-method-not-interned

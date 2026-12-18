@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-http2"
-  :version "0.8.0"
+  :version "0.8.1"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
