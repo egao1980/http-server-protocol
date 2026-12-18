@@ -113,20 +113,7 @@
   ;; #57: fast-http refuses these already; kept as a regression check.
   (deftest woo-bad-framing-is-400-and-close
     (%with-woo (port)
-      (check-bad-framing port :except '("the same Content-Length twice"))
-      ;; fast-http takes identical values as one, then Woo's env fails on
-      ;; "3, 3" with its own 500 (no app call, connection closed).
-      (multiple-value-bind (text closed-p)
-          (raw-exchange port (format nil "POST /echo HTTP/1.1~c~cHost: x~c~cContent-Length: 3~c~cContent-Length: 3~c~c~c~cabc"
-                                     #\return #\linefeed #\return #\linefeed
-                                     #\return #\linefeed #\return #\linefeed
-                                     #\return #\linefeed)
-                        :timeout 3)
-        (ok (or (eql 0 (search "HTTP/1.1 400" text))
-                (eql 0 (search "HTTP/1.1 500" text)))
-            "the same Content-Length twice: refused")
-        (ok (not (search "n=" text)) "app not called")
-        (ok closed-p "connection closed"))))
+      (check-bad-framing port)))
 
   ;; #23: TLS settings are honoured or refused, never dropped.
 
