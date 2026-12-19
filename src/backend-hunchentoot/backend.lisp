@@ -404,6 +404,16 @@ unclear, or NIL."
         (hunchentoot:header-out :connection) "close")
   "Bad Request")
 
+(defun %octet-raw-body (env)
+  "Clack's :RAW-BODY is Hunchentoot's content stream: a flexi-stream of
+Latin-1 characters, so the body was read as Latin-1 text (#71). Switch it
+to octets; REQUEST-BODY-OCTETS / -TEXT then decode with the request charset,
+else UTF-8."
+  (let ((raw (getf env :raw-body)))
+    (when (typep raw 'flex:flexi-stream)
+      (setf (flex:flexi-stream-element-type raw) 'flex:octet))
+    env))
+
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
   (let ((problem (%framing-problem (hunchentoot:headers-in request))))
@@ -414,6 +424,7 @@ unclear, or NIL."
         (env (%peer-env
               (clack.handler.hunchentoot::acceptor-handle-request acceptor request)))
         (hunchentoot:*catch-errors-p* nil))
+    (%octet-raw-body env)
     (setf *%exchange* (%make-exchange (getf env :raw-body)
                                       (getf env :content-length)
                                       (hunchentoot::input-chunking-p)))

@@ -9,7 +9,7 @@
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing
-           #:read-request-body #:echo-summary #:check-echo-body))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -122,6 +122,7 @@ no limit)."
 /empty-503   explicit 503, empty body
 /ignore-body 200 without reading the request body
 /echo        200, the body it read: \"n=LENGTH sum=SUM ct=TYPE cl=LENGTH-KEY\"
+/text        200, the char codes of REQUEST-BODY-TEXT: \"codes=C1,C2,...\"
 /peer        200, \"addr=REMOTE-ADDR port=REMOTE-PORT\"
 /close       200 with Connection: close
 /close-stream  streamed 200 with Connection: close"
@@ -138,6 +139,10 @@ no limit)."
          (list 200 (list :content-type "text/plain")
                (list (echo-summary body (getf env :content-type)
                                    (getf env :content-length))))))
+      ((string= path "/text")
+       (let ((text (http-server-protocol:request-body-text env :max-bytes nil)))
+         (list 200 (list :content-type "text/plain")
+               (list (format nil "codes=~{~D~^,~}" (map 'list #'char-code text))))))
       ((string= path "/ignore-body")
        '(200 (:content-type "text/plain") ("ignored")))
       ((string= path "/close")
@@ -330,6 +335,30 @@ sent in two parts, and LARGE octets of each."
                (expect (subseq full 0 (search " cl=" full))))
           (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "200")
           (rove:ok (search expect text) "app read the whole chunked body"))))))
+
+(defun check-utf8-body (port)
+  "#71: a UTF-8 body with non-ASCII characters reaches the app intact, as
+octets (/echo) and as text (/text), with and without a charset parameter."
+  (let* ((codes '(10003 32 215 32 1103))      ; check mark, multiplication sign, Cyrillic ya
+         (octets (encoding-protocol:encode-to-octets
+                  (map 'string #'code-char codes) :encoding :utf-8))
+         ;; RAW-EXCHANGE sends each character's code as one octet.
+         (wire (map 'string #'code-char octets))
+         (crlf (format nil "~c~c" #\return #\linefeed)))
+    (flet ((post (path content-type)
+             (raw-exchange port
+                           (concatenate 'string "POST " path " HTTP/1.1" crlf
+                                        "Host: 127.0.0.1" crlf
+                                        "Connection: close" crlf
+                                        "Content-Type: " content-type crlf
+                                        (format nil "Content-Length: ~D" (length octets)) crlf
+                                        crlf wire))))
+      (rove:ok (search (echo-summary octets "application/json" (length octets))
+                       (post "/echo" "application/json"))
+               "octets are the bytes sent")
+      (dolist (content-type '("application/json" "application/json; charset=utf-8"))
+        (rove:ok (search (format nil "codes=~{~D~^,~}" codes) (post "/text" content-type))
+                 (format nil "text decodes as UTF-8 (~A)" content-type))))))
 
 (defun check-connection-close (port path)
   "The app's Connection: close is sent once and the connection closes:

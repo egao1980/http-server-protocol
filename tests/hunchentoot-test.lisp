@@ -189,6 +189,11 @@
   (%with-streaming-server (port log)
     (check-echo-body port)))
 
+(deftest utf-8-request-body
+  ;; #71: Hunchentoot's raw body stream decoded the body as Latin-1.
+  (%with-streaming-server (port log)
+    (check-utf8-body port)))
+
 ;;; #57: conflicting or invalid length headers: 400 and close (RFC 9112 6.3).
 
 (deftest bad-framing-is-400-and-close
