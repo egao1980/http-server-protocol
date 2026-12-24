@@ -16,7 +16,7 @@
   :in-order-to ((test-op (test-op "http-server-backend-http2/tests"))))
 
 (defsystem "http-server-backend-http2/tests"
-  :depends-on ("http-server-backend-http2" "rove" "usocket" "concurrency-protocol")
+  :depends-on ("http-server-backend-http2" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2") "usocket" "concurrency-protocol")
   :pathname "tests"
   :serial t
   :components ((:file "raw-client")

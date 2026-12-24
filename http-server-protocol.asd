@@ -21,7 +21,8 @@
 (defsystem "http-server-protocol/tests"
   :depends-on ("http-server-protocol"
                "http-server-backend-hunchentoot"
-               "rove"
+               (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                "hunchentoot"
                "concurrency-protocol"
                "usocket"
