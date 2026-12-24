@@ -83,6 +83,20 @@
     (ok (search "boom before the head" (get-output-stream-string log))
         "app error in the :log stream")))
 
+;;; #75: port 0 lets the OS choose; SERVER-PORT is the bound port.
+
+(deftest port-0-reports-the-bound-port
+  (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port 0)))
+    (unwind-protect
+         (let ((port (srv:server-port s)))
+           (if (ok (plusp port) "SERVER-PORT is the bound port")
+               (check-streaming-ok port)))
+      (srv:stop s))))
+
+(deftest bound-address-is-reported
+  (check-bound-address
+   (lambda (host) (srv:serve #'contract-app :host host :port 0))))
+
 ;;; #26: listen backlog and worker cap.
 
 (deftest backlog-reaches-acceptor

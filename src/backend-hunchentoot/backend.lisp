@@ -578,6 +578,17 @@ else UTF-8."
                  :ssl-client-ca (backend-ssl-client-ca backend)
                  :ssl-client-verify (backend-ssl-client-verify backend)))
 
+(defun %note-bound-address (server acceptor)
+  "SERVER-HOST and SERVER-PORT become what the OS bound (#75), as Python's
+server_address: port 0 and a host name are resolved now."
+  #-lispworks
+  (multiple-value-bind (address port)
+      (usocket:get-local-name (hunchentoot::acceptor-listen-socket acceptor))
+    (reinitialize-instance server :host (usocket:host-to-hostname address)
+                                  :port port))
+  #+lispworks                           ; no usocket listener there
+  (reinitialize-instance server :port (hunchentoot:acceptor-port acceptor)))
+
 (defmethod start ((server hunchentoot-server) &key (background t))
   (declare (ignore background))
   (when (server-running-p server)
@@ -616,6 +627,7 @@ else UTF-8."
           (progn
             (hunchentoot:start acceptor)
             (setf (%acceptor server) acceptor)
+            (%note-bound-address server acceptor)
             (mark-running server t))
         (error (e)
           (error 'http-server-bind-error
