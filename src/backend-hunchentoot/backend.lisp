@@ -240,8 +240,13 @@ certificate, or NIL.")))
 
 (defun %abort-connection ()
   "Leave PROCESS-CONNECTION without finishing the response.
-Hunchentoot's cleanup closes the stream with :ABORT T, so a chunked body
-gets no last chunk and a Content-Length body stays short."
+The stream is closed with :ABORT T here, so a chunked body gets no last chunk
+and a Content-Length body stays short: Hunchentoot 1.3.1.1 closes without
+:ABORT in its cleanup, which would end the chunked body as if complete."
+  (let ((stream hunchentoot::*hunchentoot-stream*))
+    ;; as in Hunchentoot's own cleanup: the peer may be gone already
+    (ignore-errors (finish-output stream))
+    (ignore-errors (close stream :abort t)))
   (throw '%abort-connection nil))
 
 ;;; Unread request body, Connection: close (#35).

@@ -169,6 +169,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 
 ## Changes
 
+- `http-server-backend-hunchentoot` 0.6.4: a response that fails after its head closes the connection with no last chunk on Hunchentoot 1.3.1.1 too, which ended the chunked body as if complete (#76).
 - `http-server-protocol` 0.9.0: `:client-cert :required` on a mount of a router covers its routes (they were served without a certificate); `match-client-cert` (#56).
 - `http-server-backend-woo` 0.6.3 requires Woo 0.12.2. Repeated `Content-Length` fields, even identical ones, get a single 400 response and the connection closes before the application runs (#63).
 - `http-server-backend-hunchentoot` 0.6.2: a request with both `Content-Length` and `Transfer-Encoding`, more than one `Content-Length`, a length that is not plain digits, or a header name with whitespace gets 400 and the connection closes; the app is not called (#57, RFC 9112 6.3). Hunchentoot / Clack internals listed in one place and checked at load; `.asd` asks for Hunchentoot 1.3.1 and clack-handler-hunchentoot 0.5.0 (#60).
