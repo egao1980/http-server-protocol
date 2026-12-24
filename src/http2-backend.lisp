@@ -573,30 +573,34 @@ connection threads."
     (%start-http2 server)))
 
 (defun %start-http2 (server)
-  (let* ((start (%h2-sym "START" :http2/server))
-                  (handler
-           (funcall start
-                    (http-server-protocol:server-port server)
-                    :host (http-server-protocol:server-host server)
-                    ;; http2 >= 2.1.15; older ones ignore it (backlog 5).
-                    :backlog (or (%backlog server) 128)
-                    :dispatcher
-                    (apply #'make-instance
-                           'http2-stack-dispatcher
-                           :private-key-file
-                           (namestring (http2-server-ssl-key server))
-                           :certificate-file
-                           (namestring (http2-server-ssl-cert server))
-                           :connection-class 'http2-connect-connection
-                           :connection-args
-                           (list :app (http-server-protocol:server-app server)
-                                 :server server
-                                 :stream-class 'http2-connect-stream)
-                           ;; http2 >= 2.1.19 (mutual TLS, #42)
-                           (and (%ssl-client-verify server)
-                                (list :client-verify (%ssl-client-verify server)
-                                      :client-ca-file (%ssl-client-ca server)))))))
+  ;; CREATE-SERVER, not START: its second value is the listening socket.
+  (multiple-value-bind (handler socket)
+      (funcall (%h2-sym "CREATE-SERVER" :http2/server)
+               (http-server-protocol:server-port server)
+               (apply #'make-instance
+                      'http2-stack-dispatcher
+                      :private-key-file
+                      (namestring (http2-server-ssl-key server))
+                      :certificate-file
+                      (namestring (http2-server-ssl-cert server))
+                      :connection-class 'http2-connect-connection
+                      :connection-args
+                      (list :app (http-server-protocol:server-app server)
+                            :server server
+                            :stream-class 'http2-connect-stream)
+                      ;; http2 >= 2.1.19 (mutual TLS, #42)
+                      (and (%ssl-client-verify server)
+                           (list :client-verify (%ssl-client-verify server)
+                                 :client-ca-file (%ssl-client-ca server))))
+               :host (http-server-protocol:server-host server)
+               ;; http2 >= 2.1.15; older ones ignore it (backlog 5).
+               :backlog (or (%backlog server) 128))
     (setf (http2-server-handler server) handler)
+    ;; SERVER-HOST and SERVER-PORT become what the OS bound (#75), as
+    ;; Python's server_address.
+    (multiple-value-bind (address port) (usocket:get-local-name socket)
+      (reinitialize-instance server :host (usocket:host-to-hostname address)
+                                    :port port))
     (http-server-protocol:mark-running server t)
     server))
 

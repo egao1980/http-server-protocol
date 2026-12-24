@@ -22,6 +22,8 @@ Brief: [`cl-stack/docs/capabilities/http-server.md`](https://github.com/egao1980
   …)
 ```
 
+`:port 0` lets the OS choose a free port. Once `serve` returns, `(server-host s)` and `(server-port s)` are the address and port of the listening socket, on Hunchentoot and HTTP/2 (#75), as `server_address` of Python's `http.server.HTTPServer`: `:host "localhost"` reads back as `"127.0.0.1"`. They keep their values after `stop`; `start` binds the same address and port again.
+
 ## Named routes
 
 A router is a Clack app built from method + path templates (0.5.0, #15).
@@ -170,6 +172,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 ## Changes
 
 - `http-server-backend-hunchentoot` 0.6.4: a response that fails after its head closes the connection with no last chunk on Hunchentoot 1.3.1.1 too, which ended the chunked body as if complete (#76).
+- `http-server-backend-hunchentoot` 0.6.4, `http-server-backend-http2` 0.8.2: `server-host` and `server-port` return the address and port the OS bound; with `:port 0`, `server-port` stayed 0 (#75).
 - `http-server-protocol` 0.9.0: `:client-cert :required` on a mount of a router covers its routes (they were served without a certificate); `match-client-cert` (#56).
 - `http-server-backend-woo` 0.6.3 requires Woo 0.12.2. Repeated `Content-Length` fields, even identical ones, get a single 400 response and the connection closes before the application runs (#63).
 - `http-server-backend-hunchentoot` 0.6.2: a request with both `Content-Length` and `Transfer-Encoding`, more than one `Content-Length`, a length that is not plain digits, or a header name with whitespace gets 400 and the connection closes; the app is not called (#57, RFC 9112 6.3). Hunchentoot / Clack internals listed in one place and checked at load; `.asd` asks for Hunchentoot 1.3.1 and clack-handler-hunchentoot 0.5.0 (#60).

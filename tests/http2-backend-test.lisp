@@ -410,3 +410,25 @@
                  (ok (eql 200 (nth-value 1 (apply #'%curl port "/mtls" cert)))
                      "route that needs one: 200")))
           (http-server-protocol:stop server)))))
+
+;;; #75: port 0 lets the OS choose; SERVER-PORT is the bound port.
+
+(deftest h2-port-0-reports-the-bound-port
+  (if (not (and (http2-server-available-p) (asdf:load-system "http2/client")))
+      (skip "http2 client/server not available")
+      (flet ((serve (host)
+               (http-server-protocol:serve
+                #'http-server-protocol/tests/raw:contract-app
+                :host host :port 0
+                :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+                :log (make-broadcast-stream)
+                :backend (make-http2-server-backend))))
+        (let ((server (serve "127.0.0.1")))
+          (unwind-protect
+               (let ((port (http-server-protocol:server-port server)))
+                 (when (ok (plusp port) "SERVER-PORT is the bound port")
+                   (multiple-value-bind (status body code) (%fetch port "/ok")
+                     (ok (and (eq :ok status) (eql 200 code))
+                         (format nil "GET /ok on it: ~A ~A" status (or code body))))))
+            (http-server-protocol:stop server)))
+        (http-server-protocol/tests/raw:check-bound-address #'serve))))

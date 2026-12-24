@@ -169,3 +169,20 @@ UNTIL, or signals."
              (ok (search "hello" text) "body")
              (ok clean "EOF after close_notify, no truncation error")))
       (srv:stop server))))
+
+;;; #75: port 0 over TLS.
+
+(deftest tls-port-0-reports-the-bound-port
+  (let ((s (srv:serve #'%hello :host "127.0.0.1" :port 0
+                               :ssl-cert (%cert "server.crt") :ssl-key (%cert "server.key"))))
+    (unwind-protect
+         (let ((port (srv:server-port s)))
+           (when (ok (plusp port) "SERVER-PORT is the bound port")
+             ;; the TLS test client reads nothing on Windows: connect only
+             #+windows
+             (let ((socket (usocket:socket-connect "127.0.0.1" port :timeout 5)))
+               (ok socket "connects to the reported port")
+               (usocket:socket-close socket))
+             #-windows
+             (ok (search "hello" (%tls-get port)))))
+      (srv:stop s))))

@@ -9,7 +9,7 @@
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -471,3 +471,24 @@ Returns (values answered-200 failed-connects statuses)."
                      failed
                      statuses)))
       (dolist (s sockets) (ignore-errors (usocket:socket-close s))))))
+
+;;; The bound address (#75), backend-neutral.
+
+(defun check-bound-address (serve)
+  "SERVE, called with a host, starts a server there on port 0. SERVER-HOST and
+SERVER-PORT are the socket's own address when it returns, as Python's
+HTTPServer.server_address, and the reported port takes connections."
+  (loop for (host bound) in '(("127.0.0.1" "127.0.0.1")
+                              ("localhost" "127.0.0.1")
+                              ("0.0.0.0" "0.0.0.0"))
+        for server = (funcall serve host)
+        do (unwind-protect
+                (let ((port (http-server-protocol:server-port server)))
+                  (rove:ok (equal bound (http-server-protocol:server-host server))
+                           (format nil "~A: SERVER-HOST is ~A" host bound))
+                  (when (rove:ok (plusp port)
+                                 (format nil "~A: SERVER-PORT is the bound port" host))
+                    (let ((socket (usocket:socket-connect "127.0.0.1" port :timeout 5)))
+                      (rove:ok socket (format nil "~A: the port takes connections" host))
+                      (usocket:socket-close socket))))
+             (http-server-protocol:stop server))))
