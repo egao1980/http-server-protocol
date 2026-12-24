@@ -187,7 +187,8 @@ from SERVER's client CA, or NIL."
 ;;; and false after any exit; a loop that fails right away fails START.
 
 (defun %listen (server)
-  "Bind and listen; return a dup of the fd for Woo."
+  "Bind and listen; return a dup of the fd for Woo.  SERVER-HOST and
+SERVER-PORT become what the OS bound (#75), as Python's server_address."
   (let ((listener
           (handler-case
               (usocket:socket-listen (server-host server) (server-port server)
@@ -202,6 +203,9 @@ from SERVER's client CA, or NIL."
          (let ((fd (cffi:foreign-funcall "dup" :int (%socket-fd listener) :int)))
            (when (minusp fd)
              (error 'http-server-bind-error :message "woo: dup of the listening fd failed"))
+           (multiple-value-bind (address port) (usocket:get-local-name listener)
+             (reinitialize-instance server :host (usocket:host-to-hostname address)
+                                           :port port))
            fd)
       (usocket:socket-close listener))))
 

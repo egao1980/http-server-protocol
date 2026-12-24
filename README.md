@@ -22,7 +22,7 @@ Brief: [`cl-stack/docs/capabilities/http-server.md`](https://github.com/egao1980
   …)
 ```
 
-`:port 0` lets the OS choose a free port. Once `serve` returns, `(server-host s)` and `(server-port s)` are the address and port of the listening socket, on Hunchentoot and HTTP/2 (#75), as `server_address` of Python's `http.server.HTTPServer`: `:host "localhost"` reads back as `"127.0.0.1"`. They keep their values after `stop`; `start` binds the same address and port again.
+`:port 0` lets the OS choose a free port. Once `serve` returns, `(server-host s)` and `(server-port s)` are the address and port of the listening socket, on every backend (#75), as `server_address` of Python's `http.server.HTTPServer`: `:host "localhost"` reads back as `"127.0.0.1"`. They keep their values after `stop`; `start` binds the same address and port again.
 
 ## Named routes
 
@@ -171,6 +171,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 
 ## Changes
 
+- `http-server-backend-woo` 0.6.4: `server-host` and `server-port` return the address and port the OS bound, as the other backends do (#75).
 - `http-server-backend-hunchentoot` 0.6.4: a response that fails after its head closes the connection with no last chunk on Hunchentoot 1.3.1.1 too, which ended the chunked body as if complete (#76).
 - `http-server-backend-hunchentoot` 0.6.4, `http-server-backend-http2` 0.8.2: `server-host` and `server-port` return the address and port the OS bound; with `:port 0`, `server-port` stayed 0 (#75).
 - `http-server-protocol` 0.9.0: `:client-cert :required` on a mount of a router covers its routes (they were served without a certificate); `match-client-cert` (#56).
