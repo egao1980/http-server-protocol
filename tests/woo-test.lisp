@@ -276,3 +276,24 @@ up to UNTIL (or end of file)."
                (ok (search "hello" (apply #'%tls-text port "/mtls" "hello" cert))
                    "route that needs one: 200")))
         (srv:stop server)))))
+
+;;; #75: port 0 lets the OS choose; SERVER-PORT is the bound port.
+
+#-win32
+(deftest woo-port-0-reports-the-bound-port
+  (let ((server (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                          :log (make-broadcast-stream)
+                                          :backend (http-server-backend-woo:make-woo-backend))))
+    (unwind-protect
+         (let ((port (srv:server-port server)))
+           (if (ok (plusp port) "SERVER-PORT is the bound port")
+               (check-streaming-ok port)))
+      (srv:stop server))))
+
+#-win32
+(deftest woo-bound-address-is-reported
+  (check-bound-address
+   (lambda (host)
+     (srv:serve #'contract-app :host host :port 0
+                               :log (make-broadcast-stream)
+                               :backend (http-server-backend-woo:make-woo-backend)))))

@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-woo"
-  :version "0.6.3"
+  :version "0.6.4"
   :description "http-server-protocol backend — Woo (Unix / libev)"
   :author "Nikolai Matiushev"
   :license "MIT"
