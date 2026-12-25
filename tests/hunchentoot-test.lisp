@@ -266,3 +266,9 @@
 (deftest no-server-header
   (%with-streaming-server (port log)
     (check-server-header port)))
+
+;;; #107: list of octet vectors, HEAD Content-Length, string Content-Length.
+
+(deftest body-shapes
+  (%with-streaming-server (port log)
+    (check-body-shapes port)))

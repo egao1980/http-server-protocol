@@ -65,7 +65,9 @@ The app contract (Clack) says what to send. When it fails:
 - Error after the head (a streaming body): the error is logged once and the connection is closed. A chunked body gets no last chunk, a `Content-Length` body stays short. The client sees a broken transfer, never a clean response.
 - An explicit status with an empty body (`(503 (:retry-after "1") ())`) is sent with an empty body.
 
-- A chunk that is not a string or octet vector counts as an app error at that point (#18). A list body with a non-string element fails before the head: `500`.
+- A chunk that is not a string or octet vector counts as an app error at that point (#18). A list body with an element that is neither fails before the head: `500`.
+
+Body shapes, the same on every backend (#107): a list body may mix strings (UTF-8) and octet vectors. On `HEAD`, an empty body keeps the app's `:content-length` (RFC 9110 9.3.2). `:content-length` may be an integer or a string of digits. No backend changes the app's response list (Woo's writer used to set `:content-length` in it). `check-body-shapes` in `tests/raw-client.lisp`; HTTP/2 has its own test.
 
 | Backend | Since | Late failure |
 |---------|-------|--------------|

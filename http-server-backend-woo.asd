@@ -11,6 +11,7 @@
                ;; pipelined after a chunked body, #36) comes with woo: a pin here
                ;; breaks the publish (cl-repository#370).
                (:version "woo" "0.12.2")
+               (:version "encoding-protocol" "0.3.0")
                "vom"
                "usocket"
                "cffi"

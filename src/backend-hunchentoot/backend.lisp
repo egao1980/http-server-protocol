@@ -533,6 +533,16 @@ else UTF-8."
          chunk
          (subseq chunk start end)))))
 
+(defun %content-length (value)
+  "The app's :CONTENT-LENGTH as an integer: an integer or a string of
+digits (#107).  Anything else is an app error before the head."
+  (etypecase value
+    ((integer 0) value)
+    (string (if (and (plusp (length value)) (every #'digit-char-p value))
+                (parse-integer value)
+                (error 'type-error :datum value
+                                   :expected-type '(integer 0))))))
+
 (defun %set-headers (status headers)
   (setf (hunchentoot:return-code*) status)
   (loop for (k v) on headers by #'cddr
@@ -540,7 +550,7 @@ else UTF-8."
              ((eq k :set-cookie)
               (rplacd (last (hunchentoot:headers-out*)) (list (cons k v))))
              ((eq k :content-type) (setf (hunchentoot:content-type*) v))
-             ((eq k :content-length) (setf (hunchentoot:content-length*) v))
+             ((eq k :content-length) (setf (hunchentoot:content-length*) (%content-length v)))
              ((hunchentoot:header-out k)
               (setf (hunchentoot:header-out k)
                     (format nil "~A, ~A" (hunchentoot:header-out k) v)))
@@ -557,9 +567,11 @@ else UTF-8."
   (destructuring-bind (status headers &optional (body nil body-p)) response
     (when (and body-p (listp body))
       ;; Fail before the head: the client gets a 500, not a cut body.
+      ;; Strings and octet vectors, as the brief says (#107).
       (dolist (chunk body)
-        (unless (stringp chunk)
-          (error 'type-error :datum chunk :expected-type 'string))))
+        (unless (typep chunk '(or string (vector (unsigned-byte 8))))
+          (error 'type-error :datum chunk
+                             :expected-type '(or string (vector (unsigned-byte 8)))))))
     (%set-headers status headers)
     (unless body-p
       (return-from %normal-response
@@ -568,8 +580,12 @@ else UTF-8."
       (null
        ;; No content (#81).  A status without a body sends its head here:
        ;; DISPATCH-REQUEST's "" would be a body, which Hunchentoot warns
-       ;; about.  Other statuses keep that "" (Content-Length: 0).
-       (when (or (<= 100 status 199) (= status 204) (= status 304))
+       ;; about.  Other statuses keep that "" (Content-Length: 0), except a
+       ;; HEAD with the app's Content-Length: the head says what GET would
+       ;; send (#107, RFC 9110 9.3.2).
+       (when (or (<= 100 status 199) (= status 204) (= status 304)
+                 (and (eq (hunchentoot:request-method*) :head)
+                      (getf headers :content-length)))
          (hunchentoot:send-headers)))
       (pathname
        (hunchentoot:handle-static-file body (getf headers :content-type)))

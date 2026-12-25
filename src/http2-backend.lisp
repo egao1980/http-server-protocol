@@ -359,11 +359,13 @@ or NIL.  The TLS client certificate (#42) is read once per connection."
                        :expected-type '(or null string (vector (unsigned-byte 8))))))
 
 (defun %check-list-body (body)
-  "A list body holds strings only.  Checked before the head goes out."
+  "A list body holds strings and octet vectors (#107).  Checked before the
+head goes out."
   (when (listp body)
     (dolist (chunk body)
-      (unless (stringp chunk)
-        (error 'type-error :datum chunk :expected-type 'string)))))
+      (unless (typep chunk '(or string (vector (unsigned-byte 8))))
+        (error 'type-error :datum chunk
+                           :expected-type '(or string (vector (unsigned-byte 8))))))))
 
 (defparameter +connection-headers+
   '("connection" "keep-alive" "proxy-connection" "transfer-encoding" "upgrade")
@@ -383,11 +385,12 @@ An app's Connection: close (#35) is dropped; the stream ends as usual.")
                            :end-stream end-stream :end-headers t))
 
 (defun %write-clack-body (stream body)
-  "Send BODY (list of strings, octet vector or pathname) and end the stream."
+  "Send BODY (list of strings and octet vectors, octet vector or pathname)
+and end the stream."
   (with-open-stream (out (http2/core:make-transport-output-stream stream nil nil))
     (etypecase body
       (null)
-      (cons (dolist (string body) (write-sequence (%octets string 0 nil) out)))
+      (cons (dolist (chunk body) (write-sequence (%octets chunk 0 nil) out)))
       (vector (write-sequence body out))
       (pathname
        (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8))))

@@ -201,6 +201,22 @@
         (ok (equal '("app/1") (mapcar #'cdr (server-headers headers)))
             (format nil "the app's Server header: ~S" headers))))))
 
+;;; #107: a list body of octet vectors and strings; a string Content-Length.
+
+(deftest h2-body-shapes
+  (%with-h2 (port)
+    (flet ((octets-of (body)
+             (if (stringp body) (map 'list #'char-code body) (coerce body 'list))))
+      (multiple-value-bind (status body code) (%fetch port "/octet-list")
+        (ok (eq :ok status))
+        (ok (eql 200 code) "octet list: 200")
+        (ok (equal '(1 2 3 97 98) (octets-of body)) "octet list: the octets, then the string"))
+      (multiple-value-bind (status body code headers) (%fetch port "/string-length")
+        (ok (eq :ok status))
+        (ok (eql 200 code) "string Content-Length: 200")
+        (ok (equal "3" (cdr (assoc "content-length" headers :test #'string-equal))))
+        (ok (equal '(1 2 3) (octets-of body)) "string Content-Length: the octets")))))
+
 (deftest h2-empty-503-keeps-empty-body
   (%with-h2 (port)
     (multiple-value-bind (status body code headers) (%fetch port "/empty-503")

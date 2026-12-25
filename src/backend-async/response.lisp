@@ -95,6 +95,19 @@ peer's (#98): noted in EXCHANGE so %RESPOND does not log it as the app's."
                 while (plusp n)
                 do (write-sequence buffer stream :end n)))))))
 
+(defun %app-content-length (plist)
+  "The app's Content-Length in header PLIST: an integer, a string of digits
+as its integer, or NIL.  Another value is an app error before the head."
+  (let ((value (loop for (name value) on plist by #'cddr
+                     when (string-equal (%header-name name) "content-length")
+                       return value)))
+    (etypecase value
+      (null nil)
+      ((integer 0) value)
+      (string (if (and (plusp (length value)) (every #'digit-char-p value))
+                  (parse-integer value)
+                  (error 'type-error :datum value :expected-type '(integer 0)))))))
+
 (defun %send-list (exchange response)
   "Send RESPONSE, (status headers body), with a Content-Length.  A bad
 status or body element fails before any octet is written."
@@ -107,7 +120,10 @@ status or body element fails before any octet is written."
           (let* ((chunks (if (listp body)
                              (mapcar #'%chunk-octets body)
                              (list (%chunk-octets body))))
-                 (length (reduce #'+ chunks :key #'length)))
+                 (length (or (and (string= (exchange-method exchange) "HEAD")
+                                  ;; HEAD: the length GET would send (#107)
+                                  (%app-content-length headers))
+                             (reduce #'+ chunks :key #'length))))
             (%write-head exchange status
                          (if (or (<= 100 status 199) (= status 204))
                              fields

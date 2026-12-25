@@ -9,6 +9,7 @@
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing #:check-server-header
+           #:check-body-shapes
            #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address))
 
 (in-package #:http-server-protocol/tests/raw)
@@ -70,9 +71,9 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
                (values (text) closed-p)))
         (ignore-errors (usocket:socket-close sock))))))
 
-(defun get-request (path &key close)
+(defun get-request (path &key close (method "GET"))
   (let ((crlf (format nil "~c~c" #\return #\linefeed)))
-    (concatenate 'string "GET " path " HTTP/1.1" crlf
+    (concatenate 'string method " " path " HTTP/1.1" crlf
                  "Host: 127.0.0.1" crlf
                  (if close (concatenate 'string "Connection: close" crlf) "")
                  crlf)))
@@ -111,6 +112,9 @@ no limit)."
 
 ;;; The response-error contract (README "Response errors"), backend-neutral.
 
+(defun %octets (&rest bytes)
+  (coerce bytes '(simple-array (unsigned-byte 8) (*))))
+
 (defun contract-app (env)
   "Clack app exercising the contract, by path:
 /ok          head, two chunks, clean close
@@ -121,6 +125,9 @@ no limit)."
 /bad-list    list body with a non-string element (fails before the head)
 /empty-503   explicit 503, empty body
 /server      200 with the app's own Server: app/1
+/octet-list  200, a list body: an octet vector (1 2 3), then \"ab\"
+/head-length 200, Content-Length 10, an empty list body (for HEAD)
+/string-length  200, Content-Length \"3\" (a string), octets 1 2 3
 /ignore-body 200 without reading the request body
 /echo        200, the body it read: \"n=LENGTH sum=SUM ct=TYPE cl=LENGTH-KEY\"
 /text        200, the char codes of REQUEST-BODY-TEXT: \"codes=C1,C2,...\"
@@ -133,6 +140,14 @@ no limit)."
        '(503 (:retry-after "1") ()))
       ((string= path "/server")
        '(200 (:content-type "text/plain" :server "app/1") ("named")))
+      ((string= path "/octet-list")
+       (list 200 '(:content-type "application/octet-stream")
+             (list (%octets 1 2 3) "ab")))
+      ((string= path "/head-length")
+       '(200 (:content-type "text/plain" :content-length 10) ()))
+      ((string= path "/string-length")
+       (list 200 '(:content-type "text/plain" :content-length "3")
+             (%octets 1 2 3)))
       ((string= path "/peer")
        (list 200 (list :content-type "text/plain")
              (list (format nil "addr=~A port=~A" (getf env :remote-addr)
@@ -455,6 +470,53 @@ a next request, sent after the reply, gets no answer."
   (let ((text (raw-exchange port (get-request "/server" :close t) :timeout 3)))
     (rove:ok (equal '("server: app/1") (%server-lines text))
              (format nil "the app's Server header: ~S" (%server-lines text)))))
+
+;;; Body shapes (#107), backend-neutral: a list of octet vectors and
+;;; strings, the app's Content-Length on HEAD with an empty list body, a
+;;; Content-Length given as a string of digits.
+
+(defun %dechunk (body)
+  "BODY (text after the head) without chunked framing."
+  (with-output-to-string (out)
+    (loop with start = 0
+          for crlf = (search (format nil "~C~C" #\Return #\Newline) body
+                             :start2 start)
+          for size = (and crlf (parse-integer body :start start :end crlf
+                                                   :radix 16 :junk-allowed t))
+          while (and size (plusp size))
+          do (write-string body out :start (+ crlf 2) :end (+ crlf 2 size))
+             (setf start (+ crlf 2 size 2)))))
+
+(defun %reply-body (text)
+  "The body of the single reply TEXT, chunked framing removed."
+  (let* ((end (header-end text))
+         (body (if end (subseq text end) "")))
+    (if (find "transfer-encoding: chunked" (%head-lines text) :test #'string=)
+        (%dechunk body)
+        body)))
+
+(defun check-body-shapes (port)
+  "#107: each body shape of the brief, the same answer on every backend."
+  (let ((text (raw-exchange port (get-request "/octet-list" :close t))))
+    (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "octet list: 200")
+    (rove:ok (equal (map 'string #'code-char #(1 2 3 97 98)) (%reply-body text))
+             (format nil "octet list: the octets, then the string ~S"
+                     (%reply-body text))))
+  (let ((text (raw-exchange port (get-request "/head-length" :close t
+                                                             :method "HEAD"))))
+    (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "HEAD, empty list: 200")
+    (rove:ok (find "content-length: 10" (%head-lines text) :test #'string=)
+             (format nil "HEAD keeps the app's Content-Length ~S" (%head-lines text)))
+    (rove:ok (string= "" (%reply-body text)) "HEAD: no body"))
+  (let ((text (raw-exchange port (get-request "/string-length" :close t))))
+    (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "string Content-Length: 200")
+    (rove:ok (find "content-length: 3" (%head-lines text) :test #'string=)
+             (format nil "Content-Length 3 ~S" (%head-lines text)))
+    (rove:ok (equal (map 'string #'code-char #(1 2 3)) (%reply-body text))
+             "string Content-Length: the octets"))
+  (rove:ok (equal '(200 (:content-type "text/plain" :content-length 10) ())
+                  (contract-app '(:path-info "/head-length")))
+           "the app's response list is not changed"))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns
