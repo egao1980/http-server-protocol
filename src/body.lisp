@@ -14,8 +14,7 @@ NIL: no limit.")
   (make-array length :element-type '(unsigned-byte 8)))
 
 (defun %too-large (limit length)
-  (error 'request-body-too-large :limit limit :length length
-                                 :message (format nil "request body over ~D octets" limit)))
+  (error 'request-body-too-large :limit limit :length length))
 
 (defun %check-declared-length (length max-bytes)
   (when (and length max-bytes (> length max-bytes))
@@ -27,9 +26,7 @@ NIL: no limit.")
          (got (read-sequence out stream)))
     (if (= got length)
         out
-        (error 'request-body-incomplete :length length :received got
-                                        :message (format nil "request body ended after ~D of ~D octets"
-                                                         got length)))))
+        (error 'request-body-incomplete :length length :received got))))
 
 (defun %read-to-end (stream max-bytes element-type)
   "STREAM up to end of file, at most MAX-BYTES elements (NIL: no limit)."
@@ -147,21 +144,15 @@ does not parse."
         (when (and (stringp charset) (plusp (length charset)))
           (handler-case (values (encoding-protocol:normalize-encoding charset))
             (encoding-protocol:encoding-unknown-encoding (c)
-              (error 'request-body-unknown-charset
-                     :charset charset :cause c
-                     :message (format nil "unknown request charset ~A" charset)))))))))
+              (error 'request-body-unknown-charset :charset charset :cause c))))))))
 
 (defun %decode-body (octets encoding)
   (restart-case
       (handler-case (encoding-protocol:decode-octets octets :encoding encoding)
         (encoding-protocol:encoding-unknown-encoding (c)
-          (error 'request-body-unknown-charset
-                 :charset encoding :cause c
-                 :message (format nil "unknown request charset ~A" encoding)))
+          (error 'request-body-unknown-charset :charset encoding :cause c))
         (encoding-protocol:encoding-error (c)
-          (error 'request-body-decode-error
-                 :charset encoding :cause c
-                 :message (format nil "request body is not valid ~A" encoding))))
+          (error 'request-body-decode-error :charset encoding :cause c)))
     (use-value (text)
       :report "Use another string as the request body"
       :interactive (lambda ()

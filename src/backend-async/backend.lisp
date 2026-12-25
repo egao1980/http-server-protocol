@@ -33,7 +33,9 @@ TLS, as on the woo backend."))
             :reader %changed
             :documentation "Broadcast when a connection ends and when the loop ends.")
    (log-lock :initform (cc:make-lock :name "async-server log") :reader %log-lock)
-   (log-stream :initform nil :accessor %log-stream)
+   (log-backend :initform nil :accessor %log-backend
+                :documentation "A log-protocol stream backend on SERVE's :LOG, or NIL: the
+global STACK-LOG:*LOG-BACKEND*.")
    (stopping :initform nil :accessor %stopping)
    (listener :initform nil :accessor %listener)
    (event-backend :initform nil :accessor %event-backend)
@@ -88,12 +90,24 @@ response is done when its function returns."
                  :max-workers (%backend-max-workers backend)
                  :read-timeout (%backend-read-timeout backend)))
 
-(defun %log (server control &rest args)
-  "One line on the server's log stream."
-  (let ((stream (or (%log-stream server) (server-log server) *error-output*)))
-    (cc:with-lock ((%log-lock server))
-      (format stream "~&async-server ~A: ~?~%" (server-port server) control args)
-      (force-output stream))))
+(defun %log (server level message &rest fields)
+  "One log-protocol line at LEVEL (:debug :info :warn :error) with MESSAGE and
+FIELDS (a plist) plus the server port.  With SERVE's :LOG stream the line goes
+there; otherwise to the global log-protocol backend.  The connection's
+context (peer, method, target, trace) comes from STACK-LOG:WITH-CONTEXT."
+  (let ((fields (list* :server-port (server-port server) fields))
+        (backend (%log-backend server)))
+    (flet ((emit ()
+             (ecase level
+               (:debug (apply #'stack-log:debug message fields))
+               (:info (apply #'stack-log:info message fields))
+               (:warn (apply #'stack-log:warn message fields))
+               (:error (apply #'stack-log:log-error message fields)))))
+      (if backend
+          (cc:with-lock ((%log-lock server))
+            (let ((stack-log:*log-backend* backend))
+              (emit)))
+          (emit)))))
 
 (defun %ip-text (octets)
   "OCTETS (4 or 16, network order) as text (RFC 5952 for IPv6), or NIL."
@@ -161,7 +175,7 @@ response is done when its function returns."
   (setf (%listener server) nil (%tls-context server) nil
         (%event-loop server) nil (%event-backend server) nil
         (%loop-done server) t)
-  (mark-running server nil))
+  (setf (running-p server) nil))
 
 (defun %launch (server listener ctx background)
   (let ((backend (uv:make-libuv-backend)))
@@ -170,7 +184,8 @@ response is done when its function returns."
                            :port (io:socket-listener-port listener))
     (setf (%tls-context server) ctx
           (%listener server) listener
-          (%log-stream server) (or (server-log server) *error-output*)
+          (%log-backend server) (and (server-log server)
+                                     (stack-log:make-stream-log-backend :stream (server-log server)))
           (%stopping server) nil
           (%connections server) '()
           (%permits server) (cc:make-semaphore :name "async-server workers"
@@ -179,7 +194,7 @@ response is done when its function returns."
           (%event-loop server) (ev:make-event-loop backend)
           (%loop-done server) nil
           (%loop-thread server) nil)
-    (mark-running server t)
+    (setf (running-p server) t)
     (setf (%acceptor server)
           (cc:make-thread (lambda () (%accept-loop server))
                           :name (format nil "async-server ~D accept" (server-port server))))
@@ -189,7 +204,7 @@ response is done when its function returns."
                             :name (format nil "async-server ~D loop" (server-port server)))))))
 
 (defmethod start ((server async-server) &key (background t))
-  (when (server-running-p server)
+  (when (running-p server)
     (return-from start server))
   (let* ((ctx (%make-tls-context server))
          (listener
@@ -245,8 +260,8 @@ wait for their tasks.  The caller's own task, if any, is not waited for."
         (drained))
       (shut t)
       (unless (drained)
-        (%log server "stop: ~D connection task(s) still running"
-              (length (%connections server)))))))
+        (%log server :warn "stop: connection tasks still running"
+                     :count (length (%connections server)))))))
 
 (defun %end-loop (server)
   "Stop SERVER's loop and wait until it is closed."
@@ -257,16 +272,16 @@ wait for their tasks.  The caller's own task, if any, is not waited for."
       (ev:stop backend loop)
       (ev:wake backend loop)
       (unless (%wait-for server *stop-timeout* (lambda () (%loop-done server)))
-        (%log server "stop: the event loop did not end")))
+        (%log server :warn "stop: the event loop did not end")))
     (when (and thread (not (eq thread (cc:current-thread))))
       (handler-case (cc:join-thread thread :timeout *stop-timeout*)
         ((or cc:join-timeout cc:thread-failed) (e)
-          (%log server "stop: loop thread: ~A" e))))))
+          (%log server :warn "stop: loop thread" :error (princ-to-string e)))))))
 
 (defmethod stop ((server async-server) &key soft)
   (let (listener acceptor)
     (cc:with-lock ((%lock server))
-      (when (or (not (server-running-p server)) (%stopping server))
+      (when (or (not (running-p server)) (%stopping server))
         (return-from stop server))
       (setf (%stopping server) t
             listener (%listener server)
@@ -275,7 +290,7 @@ wait for their tasks.  The caller's own task, if any, is not waited for."
     (when (and acceptor (not (eq acceptor (cc:current-thread))))
       (handler-case (cc:join-thread acceptor :timeout *stop-timeout*)
         ((or cc:join-timeout cc:thread-failed) (e)
-          (%log server "stop: acceptor: ~A" e))))
+          (%log server :warn "stop: acceptor" :error (princ-to-string e)))))
     (%end-connections server soft)
     (%end-loop server)
     (let ((ctx (%tls-context server)))
@@ -283,5 +298,5 @@ wait for their tasks.  The caller's own task, if any, is not waited for."
     (setf (%tls-context server) nil (%listener server) nil (%acceptor server) nil
           (%loop-thread server) nil (%permits server) nil
           (%event-loop server) nil (%event-backend server) nil)
-    (mark-running server nil))
+    (setf (running-p server) nil))
   server)

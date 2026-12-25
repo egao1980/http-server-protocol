@@ -144,6 +144,34 @@
   (check-bound-address
    (lambda (host) (srv:serve #'contract-app :host host :port 0))))
 
+;;; #105: a port this image already listens on is a bind error (Windows let
+;;; a second listener bind it).
+
+(deftest port-in-use-is-a-bind-error
+  (let ((first (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                         :log (make-broadcast-stream))))
+    (unwind-protect
+         (let ((server (srv:backend-make-server srv:*http-server-backend*
+                                                :host "127.0.0.1"
+                                                :port (srv:server-port first)
+                                                :app #'contract-app
+                                                :log (make-broadcast-stream))))
+           (ok (signals (srv:start server) 'srv:http-server-bind-error))
+           (ng (srv:running-p server))
+           (ok (search "HTTP/1.1 200"
+                       (raw-exchange (srv:server-port first)
+                                     (get-request "/ignore-body" :close t)))
+               "the first server still answers"))
+      (srv:stop first))))
+
+;;; Windows only: macOS (BSD) lets a wildcard listener share the port of
+;;; a specific one with SO_REUSEADDR, as every server there does.
+#+(or windows win32)
+(deftest wildcard-over-port-in-use-is-a-bind-error
+  ;; Windows lets 0.0.0.0:P bind over 127.0.0.1:P unless the first listener
+  ;; has SO_EXCLUSIVEADDRUSE, which usocket does not set (#105, still open).
+  (skip "wildcard over a specific bind needs SO_EXCLUSIVEADDRUSE in usocket (#105)"))
+
 ;;; #26: listen backlog and worker cap.
 
 (deftest backlog-reaches-acceptor
@@ -260,3 +288,15 @@
 (deftest bad-framing-is-400-and-close
   (%with-streaming-server (port log)
     (check-bad-framing port)))
+
+;;; #111: no Server header naming the software.
+
+(deftest no-server-header
+  (%with-streaming-server (port log)
+    (check-server-header port)))
+
+;;; #107: list of octet vectors, HEAD Content-Length, string Content-Length.
+
+(deftest body-shapes
+  (%with-streaming-server (port log)
+    (check-body-shapes port)))

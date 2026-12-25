@@ -27,7 +27,7 @@
                                                 :write-timeout timeout)
                    (io:io-socket-error (e)
                      (unless (%stopping server)
-                       (%log server "accept failed: ~A" e))
+                       (%log server :error "accept failed" :error (princ-to-string e)))
                      :failed))))
         (case raw
           ((nil) (cc:signal-semaphore permits) (return))
@@ -49,9 +49,9 @@
                    :executor (lambda (thunk)
                                (cc:make-thread thunk :name "async-server connection"))
                    :error-callback (lambda (e)
-                                     (%log server "connection task failed: ~A" e)))
+                                     (%log server :error "connection task failed" :error (princ-to-string e))))
       (ev:event-error (e)
-        (%log server "cannot start a connection task: ~A" e)
+        (%log server :error "cannot start a connection task" :error (princ-to-string e))
         (%close-quietly raw)
         (%forget server conn)))))
 
@@ -64,15 +64,19 @@
 
 (defun %run-connection (server conn)
   (setf (connection-thread conn) (cc:current-thread))
-  (unwind-protect
-       (handler-case (%serve-connection server conn)
-         (io:io-timeout () nil)         ; idle or slow peer
-         (hp:incomplete-request-head () nil)
-         (%connection-error (e)
-           (unless (%stopping server)
-             (%log server "connection closed: ~A" e))))
-    (%close-connection conn)
-    (%forget server conn)))
+  (let ((raw (connection-raw conn)))
+    (stack-log:with-context (:peer-addr (%ip-text (io:deadline-stream-peer-host raw))
+                             :peer-port (io:deadline-stream-peer-port raw))
+      (unwind-protect
+           (handler-case (%serve-connection server conn)
+             (io:io-timeout ()            ; idle or slow peer
+               (%log server :debug "connection timed out"))
+             (hp:incomplete-request-head () nil)
+             (%connection-error (e)
+               (unless (%stopping server)
+                 (%log server :info "connection closed" :reason (princ-to-string e)))))
+        (%close-connection conn)
+        (%forget server conn)))))
 
 (defun %serve-connection (server conn)
   "TLS handshake when the server has a context, then every request."
@@ -96,9 +100,10 @@
       (list :ssl-client-cert der
             :ssl-client-verified (and der verified t)))))
 
-(defun %refuse (stream status)
+(defun %refuse (server stream status reason)
   "STATUS with an empty body and Connection: close; the app is not called.
-→ NIL (the connection closes)."
+Logs one line with STATUS and REASON.  → NIL (the connection closes)."
+  (%log server :warn "request refused" :status status :reason reason)
   (hp:write-response-head stream status '(("Content-Type" . "text/plain")
                                           ("Content-Length" . 0)
                                           ("Connection" . "close")))
@@ -114,7 +119,7 @@ stays open."
           (return-from %serve-request nil))
         (hp:http-request-error (e)
           (return-from %serve-request
-            (%refuse stream (hp:request-error-status e)))))
+            (%refuse server stream (hp:request-error-status e) (princ-to-string e)))))
     (unless method
       (return-from %serve-request nil))
     (setf (connection-busy conn) t)
@@ -122,22 +127,42 @@ stays open."
       (setf (connection-busy conn) nil))))
 
 (defun %answer (server conn stream method target version headers)
+  "Answer one request inside a server span; its log lines carry the method,
+the target and the trace and span ids."
+  (stack-telemetry:with-span ("http.server.request"
+                              :kind :server
+                              :attributes (list "http.request.method" method
+                                                "url.path" target))
+    (stack-log:with-context (:method method :target target
+                             :trace-id (stack-telemetry:current-trace-id)
+                             :span-id (stack-telemetry:current-span-id))
+      (multiple-value-bind (keep-open status)
+          (%answer-request server conn stream method target version headers)
+        (when status
+          (stack-telemetry:set-span-attribute stack-telemetry:*telemetry-backend*
+                                              (stack-telemetry:current-span)
+                                              "http.response.status_code" status))
+        keep-open))))
+
+(defun %answer-request (server conn stream method target version headers)
+  "→ true when the connection stays open, and the status sent (or NIL)."
   (let ((request-method (%method-keyword method)))
     (unless request-method
-      (return-from %answer (%refuse stream 501)))
-    (when (%repeated-content-length-p headers)
-      (return-from %answer (%refuse stream 400)))
+      (return-from %answer-request
+        (values (%refuse server stream 501 "unknown method") 501)))
     (multiple-value-bind (kind length)
         (handler-case (hp:request-body-framing headers)
           (hp:http-request-error (e)
-            (return-from %answer (%refuse stream (hp:request-error-status e)))))
+            (let ((status (hp:request-error-status e)))
+              (return-from %answer-request
+                (values (%refuse server stream status (princ-to-string e)) status)))))
       (let* ((body (if (eq kind :chunked)
                        (hp:make-chunked-input-stream stream)
                        (hp:make-content-length-input-stream stream (or length 0))))
              (exchange (make-exchange stream version method
                                       (%client-close-p version headers)
-                                      (lambda (control &rest args)
-                                        (apply #'%log server control args))))
+                                      (lambda (message &rest fields)
+                                        (apply #'%log server :error message fields))))
              (env (%make-env :method request-method :target target :version version
                              :headers headers :body body :length length
                              :scheme (if (%tls-context server) "https" "http")
@@ -152,9 +177,10 @@ stays open."
           (hp:write-response-head stream 100 '())
           (finish-output stream))
         (%respond exchange (server-app server) env)
-        (and (not (exchange-close exchange))
-             (handler-case (%drain-body body)
-               ((or hp:http-request-error %connection-error) () nil)))))))
+        (values (and (not (exchange-close exchange))
+                     (handler-case (%drain-body body)
+                       ((or hp:http-request-error %connection-error) () nil)))
+                (exchange-status exchange))))))
 
 (defun %drop-pending (raw)
   "Read and drop what RAW already holds (64 KiB at most, never waits), so

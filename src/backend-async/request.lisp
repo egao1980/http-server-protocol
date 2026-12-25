@@ -17,11 +17,6 @@
 (defun %header (headers name)
   (cdr (assoc name headers :test #'string=)))
 
-(defun %repeated-content-length-p (headers)
-  "More than one Content-Length field.  REQUEST-BODY-FRAMING accepts
-identical repeats; this backend refuses them like the others (#63, #57)."
-  (> (count "content-length" headers :key #'car :test #'string=) 1))
-
 (defun %client-close-p (version headers)
   "The client asked for the connection to end after this exchange."
   (or (eq version :http/1.0)

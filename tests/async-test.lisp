@@ -68,6 +68,25 @@
       (%with-async (port)
         (check-early-500 port path)))))
 
+(deftest async-refusals-are-logged
+  ;; #113: a refused request leaves one line with its status and the peer.
+  (dolist (case '(("GARBAGE" "status=400")
+                  ("BREW / HTTP/1.1" "status=501")))
+    (destructuring-bind (line status) case
+      (testing line
+        (%with-async (port)
+          (raw-exchange port (format nil "~A~C~CHost: x~C~C~C~C" line
+                                     #\Return #\Newline #\Return #\Newline
+                                     #\Return #\Newline))
+          (let ((text ""))
+            (loop repeat 100
+                  do (setf text (concatenate 'string text (%logged)))
+                  until (search status text)
+                  do (sleep 0.02))
+            (ok (= 1 (count-of "request refused" text)) text)
+            (ok (search status text) text)
+            (ok (search "peer-addr=127.0.0.1" text) text)))))))
+
 (deftest async-empty-503-keeps-empty-body
   (%with-async (port)
     (check-empty-503 port)))
@@ -90,6 +109,14 @@
 (deftest async-bad-framing-is-400-and-close
   (%with-async (port)
     (check-bad-framing port)))
+
+(deftest async-no-server-header
+  (%with-async (port)
+    (check-server-header port)))
+
+(deftest async-body-shapes
+  (%with-async (port)
+    (check-body-shapes port)))
 
 (deftest async-port-0-reports-the-bound-port
   (%with-async (port)

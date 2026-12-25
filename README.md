@@ -50,7 +50,7 @@ A router is a Clack app built from method + path templates (0.5.0, #15).
 - Methods: a keyword, a list, or `T` for any. GET also answers HEAD.
 - Trailing slash: a route `/users/` answers `/users` with a 308 to `/users/`. A route `/about` does not answer `/about/` (404).
 - Percent-encoding: segments are split on the raw path (`:request-uri`), then decoded one by one (encoding-protocol), so `%2F` stays inside its segment. Werkzeug decodes first; it is the one difference from its matcher. `url-for` encodes each segment.
-- `router-app` responses: 404, 405 with `Allow`, 308 with `Location` (query kept), 400 for a bad escape. `:not-found` swaps the 404 app; `:on-match` is called with `(env match)` before the handler (for example to set the middleware `:route` request property to `match-template`).
+- `router-app` responses: 404, 405 with `Allow`, 308 with `Location` (query kept), 400 for a bad escape or query string. Each comes from the generic `routing-error-response (condition env)`: add a method for your own `routing-error` subclass, or a more specific response. `:not-found` swaps the 404 app; `:on-match` is called with `(env match)` before the handler (for example to set the middleware `:route` request property to `match-template`).
 - The handler's env gets `:route`, `:route.template`, `:route.params`, `:route.router`. A mounted Clack app gets `:script-name` / `:path-info` for its prefix. A `router-app` under a prefix drops the raw segments of `:script-name` from `:request-uri`, so `%2F` stays inside its segment there too; it falls back to `:path-info` when the two do not line up.
 - `map-routes` walks every route with its full template and qualified name; `route-properties` is a free plist for layers above (OpenAPI).
 - Errors: `routing-error` (`route-not-found`, `route-method-not-allowed`, `route-redirect`, `route-bad-path`), `route-conflict` (duplicate name, or same path shape with an overlapping method; restart `replace-route`), `route-template-error`, `url-build-error` / `route-not-defined`. `match-route` and `url-for` offer `use-value`.
@@ -65,7 +65,9 @@ The app contract (Clack) says what to send. When it fails:
 - Error after the head (a streaming body): the error is logged once and the connection is closed. A chunked body gets no last chunk, a `Content-Length` body stays short. The client sees a broken transfer, never a clean response.
 - An explicit status with an empty body (`(503 (:retry-after "1") ())`) is sent with an empty body.
 
-- A chunk that is not a string or octet vector counts as an app error at that point (#18). A list body with a non-string element fails before the head: `500`.
+- A chunk that is not a string or octet vector counts as an app error at that point (#18). A list body with an element that is neither fails before the head: `500`.
+
+Body shapes, the same on every backend (#107): a list body may mix strings (UTF-8) and octet vectors. On `HEAD`, an empty body keeps the app's `:content-length` (RFC 9110 9.3.2). `:content-length` may be an integer or a string of digits. No backend changes the app's response list (Woo's writer used to set `:content-length` in it). `check-body-shapes` in `tests/raw-client.lisp`; HTTP/2 has its own test.
 
 | Backend | Since | Late failure |
 |---------|-------|--------------|
@@ -74,6 +76,10 @@ The app contract (Clack) says what to send. When it fails:
 | HTTP/2 | 0.4.0 (#19) | `RST_STREAM` `INTERNAL_ERROR` on that stream; the connection stays up |
 
 HTTP/2 app errors go to the server's `:log` (below).
+
+## Server header
+
+No backend sends a `Server` header of its own: the name and version of the server software help a peer pick known defects (#111). An app that wants one sets it, `(200 (:server "my-app") …)`, and it goes out once, as set. `check-server-header` in `tests/raw-client.lisp` runs on Hunchentoot, Woo and async; HTTP/2 has its own test.
 
 ## Unread request body, Connection: close
 
@@ -99,6 +105,7 @@ Woo answers a request pipelined right after a chunked body from fast-http 0.3.1 
   - Hunchentoot: the acceptor's message log (default `*error-output*`).
   - Woo: vom output of the server's loop thread (default `vom:*log-stream*`).
   - HTTP/2: app errors and http2's own lines (`starting`, `Connected`, `Disconnected`); default `*error-output*`. `http2-server-log` is the same slot. Needs http2 ≥ 2.1.14 (older ones print the connection lines to stdout).
+  - Async: log-protocol lines (`stack-log`), with the peer address and port, and per request the method, target, trace id and span id. Refused requests (400 / 431 / 501 …) at `warn` with `status` and `reason`, app errors at `error`, a closed connection at `info`, a timeout at `debug`. With `:log` the lines go to that stream; NIL uses the global `stack-log:*log-backend*`, so levels change at run time. Each request runs in a telemetry-protocol server span `http.server.request` (method, path, status).
 - `:backlog` — listen backlog. NIL = backend default: Hunchentoot 50, Woo 128 (also its maximum; larger values are capped), HTTP/2 128 (needs http2 ≥ 2.1.15; older ones listen with 5).
 
 ```lisp
@@ -147,7 +154,7 @@ Read it with the protocol's reader, once:
 |---|---|---|
 | `request-body-too-large` (`request-body-limit`, `request-body-length`) | 413 | over `:max-bytes` |
 | `request-body-incomplete` (`request-body-length`, `request-body-received`) | 400 | stream ends before `:content-length` |
-| `request-body-decode-error` (`request-body-charset`, `request-body-cause`) | 400 | not valid in its charset; restart `use-value` |
+| `request-body-decode-error` (`request-body-charset`, `http-server-error-cause`) | 400 | not valid in its charset; restart `use-value` |
 | `request-body-unknown-charset` (a decode error) | 415 | charset encoding-protocol does not know |
 
 `request-body-error-status` gives the status; `request-body-error-response` a plain-text Clack response.
@@ -199,6 +206,11 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-protocol` 0.11.0 (breaking): one running flag, the `running-p` accessor; `server-running-p` and `mark-running` are gone (#88). `http-server-not-running` is gone: it was never signalled (#95). One `cause` slot on `http-server-error`, reader `http-server-error-cause`; `route-error-cause` and `request-body-cause` are gone, and reports come from the slots (#90). `router-app` answers through the exported generic `routing-error-response (condition env)` (#84).
+- `http-server-backend-hunchentoot` 0.7.0: no `Server` header naming the software (#111). A list body may hold octet vectors; HEAD keeps the app's `Content-Length`; a string `Content-Length` is accepted (#107). On Windows a port in use on the same address is a bind error, not a second listener; a wildcard bind over a specific one still succeeds there (#105, open).
+- `http-server-backend-woo` 0.7.0: list bodies with octet vectors, HEAD `Content-Length`; the app's header list is no longer changed in place (#107).
+- `http-server-backend-async` 0.2.0: HEAD keeps the app's `Content-Length` (#107); repeated `Content-Length` is refused by http-protocol 0.13.0, the local check is gone (#104). Logs through log-protocol 0.1.4 with the peer, method, target and trace in context; one `warn` line per refused request; a telemetry-protocol 0.5.0 span per request (#113).
+- `http-server-backend-http2` 0.10.0: a list body may hold octet vectors (#107). `:path-info` is percent-decoded as on the async backend (lenient, `+` stays; the query and `:request-uri` stay raw; encoding-protocol 0.22.0) (#114). Needs http-server-protocol 0.11.0 (`running-p`).
 - `http-server-backend-http2` 0.9.1: needs http2 2.2.4: STOP no longer interrupts the listener, so a server stopped right after it started no longer leaves an OpenSSL lock held and hangs the next TLS server (#93).
 - `http-server-backend-async` 0.1.2: `:remote-addr` / `:remote-port` are the client's (io-socket 0.15.0 peer readers, text through ip-protocol) (#106). `:path-info` is percent-decoded (encoding-protocol, lenient: a bad escape stays as sent; `+` stays); the query string stays raw. A client that goes away mid-reply is logged as `connection closed: …`, not as an app error (#98). Mutual TLS tests for the async backend, required and optional per route (#99).
 - `http-server-backend-async` 0.1.1: needs cl-stack-ssl >= 3.5.9.16 (`cl+ssl-error`); an older installed copy no longer passes the load (#102).

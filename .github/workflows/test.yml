@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      os-json:
+        description: Runner labels for the protocol tests (JSON array); set → only that job runs
+        required: false
+        type: string
+        default: ""
 
 env:
   SBCL_VERSION: 2.6.7
@@ -17,14 +23,17 @@ jobs:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
     with:
       system: http-server-protocol
+      os-json: ${{ inputs.os-json || '["ubuntu-latest","macos-latest","windows-latest"]' }}
 
   test-http2:
+    if: ${{ !inputs.os-json }}
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
     with:
       system: http-server-backend-http2
 
   test-woo:
     name: Woo tests + smoke (Ubuntu + libev)
+    if: ${{ !inputs.os-json }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

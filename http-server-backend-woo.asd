@@ -1,9 +1,9 @@
 (defsystem "http-server-backend-woo"
-  :version "0.6.5"
+  :version "0.7.0"
   :description "http-server-protocol backend — Woo (Unix / libev)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "http-server-protocol" "0.4.0")
+  :depends-on ((:version "http-server-protocol" "0.11.0")
                ;; first: the stack's OpenSSL for Woo's cl+ssl; peer certificates
                (:version "cl-stack-ssl" "3.5.9.10")
                "clack-handler-woo"
@@ -11,6 +11,7 @@
                ;; pipelined after a chunked body, #36) comes with woo: a pin here
                ;; breaks the publish (cl-repository#370).
                (:version "woo" "0.12.2")
+               (:version "encoding-protocol" "0.3.0")
                "vom"
                "usocket"
                "cffi"

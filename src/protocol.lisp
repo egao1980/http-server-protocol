@@ -16,12 +16,11 @@
    (log :initarg :log :initform nil :accessor server-log
         :documentation "Stream for the server's log lines (app errors, backend
 connection lines). NIL: the backend's default, *ERROR-OUTPUT* where it starts.")
-   (running :initform nil :accessor server-running-p))
+   (running :initform nil :accessor running-p
+            :documentation "True between a successful START and STOP.  Backends
+set it with (SETF RUNNING-P); a backend with its own notion of running
+specialises RUNNING-P."))
   (:documentation "Backend listener wrapping a Clack app."))
-
-(defun mark-running (server value)
-  "Backend helper: set running flag."
-  (setf (server-running-p server) value))
 
 (defgeneric backend-make-server (backend &key host port app ssl-cert ssl-key backlog log)
   (:documentation "Return a stopped HTTP-SERVER ready to START.
@@ -32,10 +31,6 @@ LOG: stream for the server's log (SERVER-LOG); NIL = backend default."))
 
 (defgeneric stop (server &key soft)
   (:documentation "Stop accepting. SOFT drains when the backend supports it."))
-
-(defgeneric running-p (server)
-  (:method ((server http-server))
-    (server-running-p server)))
 
 (defun serve (app &key (host "127.0.0.1") (port 8080) (background t)
                     ssl-cert ssl-key backlog log

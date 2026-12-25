@@ -18,8 +18,9 @@
   (version nil :read-only t)            ; the request's :HTTP/1.0 or :HTTP/1.1
   (method nil :read-only t)             ; the request method, a string
   (close nil)                           ; true: Connection: close, then close
-  (log nil :read-only t)                ; function of (control &rest args)
+  (log nil :read-only t)                ; function of (message &rest fields)
   (head-sent nil)
+  (status nil)                          ; the status sent, once the head is out
   (body nil)                            ; streamed body stream, or NIL
   (finished nil)
   (peer-error nil))
@@ -82,7 +83,8 @@ peer's (#98): noted in EXCHANGE so %RESPOND does not log it as the app's."
                           (if (exchange-close exchange)
                               (append fields '(("Connection" . "close")))
                               fields))
-  (setf (exchange-head-sent exchange) t))
+  (setf (exchange-head-sent exchange) t
+        (exchange-status exchange) status))
 
 (defun %send-file (exchange status fields path)
   (let ((stream (exchange-stream exchange)))
@@ -94,6 +96,19 @@ peer's (#98): noted in EXCHANGE so %RESPOND does not log it as the app's."
           (loop for n = (read-sequence buffer in)
                 while (plusp n)
                 do (write-sequence buffer stream :end n)))))))
+
+(defun %app-content-length (plist)
+  "The app's Content-Length in header PLIST: an integer, a string of digits
+as its integer, or NIL.  Another value is an app error before the head."
+  (let ((value (loop for (name value) on plist by #'cddr
+                     when (string-equal (%header-name name) "content-length")
+                       return value)))
+    (etypecase value
+      (null nil)
+      ((integer 0) value)
+      (string (if (and (plusp (length value)) (every #'digit-char-p value))
+                  (parse-integer value)
+                  (error 'type-error :datum value :expected-type '(integer 0)))))))
 
 (defun %send-list (exchange response)
   "Send RESPONSE, (status headers body), with a Content-Length.  A bad
@@ -107,7 +122,10 @@ status or body element fails before any octet is written."
           (let* ((chunks (if (listp body)
                              (mapcar #'%chunk-octets body)
                              (list (%chunk-octets body))))
-                 (length (reduce #'+ chunks :key #'length)))
+                 (length (or (and (string= (exchange-method exchange) "HEAD")
+                                  ;; HEAD: the length GET would send (#107)
+                                  (%app-content-length headers))
+                             (reduce #'+ chunks :key #'length))))
             (%write-head exchange status
                          (if (or (<= 100 status 199) (= status 204))
                              fields
@@ -184,10 +202,11 @@ streamed body and returns its writer; (status headers body) is sent whole."
   "After the head: log once and abort.  Before it: STATUS (500 is logged)."
   (let ((log (exchange-log exchange)))
     (cond ((exchange-head-sent exchange)
-           (funcall log "~A (after the response head; connection aborted)" condition)
+           (funcall log "app error after the response head; connection aborted"
+                    :error (princ-to-string condition))
            (%abort exchange))
           ((= status 500)
-           (funcall log "~A" condition)
+           (funcall log "app error" :error (princ-to-string condition))
            (%send-list exchange +internal-error+))
           (t
            (setf (exchange-close exchange) t)

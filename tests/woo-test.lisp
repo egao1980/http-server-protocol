@@ -114,6 +114,12 @@
   (deftest woo-bad-framing-is-400-and-close
     (%with-woo (port)
       (check-bad-framing port)))
+  (deftest woo-no-server-header
+    (%with-woo (port)
+      (check-server-header port)))
+  (deftest woo-body-shapes
+    (%with-woo (port)
+      (check-body-shapes port)))
 
   ;; #23: TLS settings are honoured or refused, never dropped.
 

@@ -438,6 +438,26 @@
       (ok (eql 400 (first (funcall app '(:request-method :get :path-info "/q"
                                          :request-uri "/q?a=%ZZ" :query-string "a=%ZZ"))))))))
 
+;;; #84: ROUTING-ERROR-RESPONSE is the extension point for router-app answers.
+
+(define-condition %teapot (srv:routing-error) ())
+
+(defmethod srv:routing-error-response ((c %teapot) env)
+  (list 418 '(:content-type "text/plain")
+        (list (format nil "teapot ~A" (getf env :path-info)))))
+
+(deftest routing-error-response-is-specialisable
+  (let ((r (srv:make-router)))
+    (srv:add-route r "/tea" (lambda (env) (declare (ignore env)) (error '%teapot)))
+    (srv:add-route r "/plain" (lambda (env) (declare (ignore env))
+                                (error 'srv:routing-error :path "/plain")))
+    (let ((app (srv:router-app r)))
+      (ok (equal '(418 (:content-type "text/plain") ("teapot /tea"))
+                 (funcall app '(:request-method :get :path-info "/tea"))))
+      (ok (eql 404 (first (funcall app '(:request-method :get :path-info "/nope")))))
+      (ok (signals (funcall app '(:request-method :get :path-info "/plain"))
+                   'srv:routing-error)))))
+
 ;;; Per-route client certificates (#42).  Backends put :SSL-CLIENT-CERT (DER)
 ;;; and :SSL-CLIENT-VERIFIED in the env; the router answers 403 when a route
 ;;; needs a verified client certificate and the request has none.

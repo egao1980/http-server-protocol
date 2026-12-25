@@ -52,6 +52,21 @@
     (srv:stop s)
     (ok (not (srv:running-p s)))))
 
+;;; #88: one name for the running flag, a generic a backend can specialise.
+
+(defclass %always-running-server (srv:http-server) ())
+
+(defmethod srv:running-p ((server %always-running-server)) t)
+
+(deftest running-p-is-the-one-flag
+  (let ((s (make-instance 'srv:http-server :host "127.0.0.1" :port 0 :app #'%echo-app)))
+    (ng (srv:running-p s))
+    (setf (srv:running-p s) t)
+    (ok (srv:running-p s))
+    (setf (srv:running-p s) nil)
+    (ng (srv:running-p s)))
+  (ok (srv:running-p (make-instance '%always-running-server))))
+
 (defun %exported-condition-classes ()
   (let (classes)
     (do-external-symbols (s :http-server-protocol)

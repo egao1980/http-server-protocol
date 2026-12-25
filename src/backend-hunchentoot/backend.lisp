@@ -473,6 +473,10 @@ else UTF-8."
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
   (let ((problem (%framing-problem (hunchentoot:headers-in request))))
+    ;; No Server header naming the software (#111): Hunchentoot adds
+    ;; "Hunchentoot <version>" unless :SERVER is set to NIL.  The app's
+    ;; own :SERVER still goes out.
+    (setf (hunchentoot:header-out :server) nil)
     (when problem
       (return-from hunchentoot:acceptor-dispatch-request
         (%refuse-framing acceptor problem))))
@@ -529,6 +533,16 @@ else UTF-8."
          chunk
          (subseq chunk start end)))))
 
+(defun %content-length (value)
+  "The app's :CONTENT-LENGTH as an integer: an integer or a string of
+digits (#107).  Anything else is an app error before the head."
+  (etypecase value
+    ((integer 0) value)
+    (string (if (and (plusp (length value)) (every #'digit-char-p value))
+                (parse-integer value)
+                (error 'type-error :datum value
+                                   :expected-type '(integer 0))))))
+
 (defun %set-headers (status headers)
   (setf (hunchentoot:return-code*) status)
   (loop for (k v) on headers by #'cddr
@@ -536,7 +550,7 @@ else UTF-8."
              ((eq k :set-cookie)
               (rplacd (last (hunchentoot:headers-out*)) (list (cons k v))))
              ((eq k :content-type) (setf (hunchentoot:content-type*) v))
-             ((eq k :content-length) (setf (hunchentoot:content-length*) v))
+             ((eq k :content-length) (setf (hunchentoot:content-length*) (%content-length v)))
              ((hunchentoot:header-out k)
               (setf (hunchentoot:header-out k)
                     (format nil "~A, ~A" (hunchentoot:header-out k) v)))
@@ -553,9 +567,11 @@ else UTF-8."
   (destructuring-bind (status headers &optional (body nil body-p)) response
     (when (and body-p (listp body))
       ;; Fail before the head: the client gets a 500, not a cut body.
+      ;; Strings and octet vectors, as the brief says (#107).
       (dolist (chunk body)
-        (unless (stringp chunk)
-          (error 'type-error :datum chunk :expected-type 'string))))
+        (unless (typep chunk '(or string (vector (unsigned-byte 8))))
+          (error 'type-error :datum chunk
+                             :expected-type '(or string (vector (unsigned-byte 8)))))))
     (%set-headers status headers)
     (unless body-p
       (return-from %normal-response
@@ -564,8 +580,12 @@ else UTF-8."
       (null
        ;; No content (#81).  A status without a body sends its head here:
        ;; DISPATCH-REQUEST's "" would be a body, which Hunchentoot warns
-       ;; about.  Other statuses keep that "" (Content-Length: 0).
-       (when (or (<= 100 status 199) (= status 204) (= status 304))
+       ;; about.  Other statuses keep that "" (Content-Length: 0), except a
+       ;; HEAD with the app's Content-Length: the head says what GET would
+       ;; send (#107, RFC 9110 9.3.2).
+       (when (or (<= 100 status 199) (= status 204) (= status 304)
+                 (and (eq (hunchentoot:request-method*) :head)
+                      (getf headers :content-length)))
          (hunchentoot:send-headers)))
       (pathname
        (hunchentoot:handle-static-file body (getf headers :content-type)))
@@ -617,6 +637,25 @@ else UTF-8."
       (unless done
         (usocket:socket-close listener)))))
 
+;;; A port in use (#105).  Hunchentoot listens with SO_REUSEADDR.  On
+;;; Windows that lets a second socket bind an address and port another one
+;;; listens on: START returned a server and nothing was signalled.  There
+;;; the listener is made without it (Windows does not need it to bind again
+;;; after TIME_WAIT); a port in use fails the bind, an HTTP-SERVER-BIND-ERROR.
+
+#+(or windows win32)
+(defmethod hunchentoot:start-listening ((acceptor stack-acceptor-mixin))
+  (when (hunchentoot::acceptor-listen-socket acceptor)
+    (error "acceptor ~A is already listening" acceptor))
+  (setf (hunchentoot::acceptor-listen-socket acceptor)
+        (usocket:socket-listen (or (hunchentoot:acceptor-address acceptor)
+                                   usocket:*wildcard-host*)
+                               (hunchentoot:acceptor-port acceptor)
+                               :reuseaddress nil
+                               :backlog (hunchentoot:acceptor-listen-backlog acceptor)
+                               :element-type '(unsigned-byte 8)))
+  (values))
+
 (defmethod backend-make-server ((backend hunchentoot-backend)
                                 &key (host "127.0.0.1") (port 8080) app
                                   ssl-cert ssl-key backlog log)
@@ -647,7 +686,7 @@ server_address: port 0 and a host name are resolved now."
 
 (defmethod start ((server hunchentoot-server) &key (background t))
   (declare (ignore background))
-  (when (server-running-p server)
+  (when (running-p server)
     (return-from start server))
   (let* ((ssl (and (%ssl-cert server) (%ssl-key server)))
          (class (%clack-acceptor-class :ssl ssl)))
@@ -683,7 +722,7 @@ server_address: port 0 and a host name are resolved now."
             (hunchentoot:start acceptor)
             (setf (%acceptor server) acceptor)
             (%note-bound-address server acceptor)
-            (mark-running server t))
+            (setf (running-p server) t))
         (error (e)
           (error 'http-server-bind-error
                  :message (format nil "hunchentoot start failed: ~a" e))))))
@@ -697,7 +736,7 @@ server_address: port 0 and a host name are resolved now."
         (error (e)
           (warn "hunchentoot stop: ~a" e)))
       (setf (%acceptor server) nil)
-      (mark-running server nil)))
+      (setf (running-p server) nil)))
   server)
 
 (use-hunchentoot-backend)

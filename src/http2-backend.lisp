@@ -96,11 +96,13 @@ HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
        (string-equal (env-connect-protocol env) "websocket")))
 
 (defun %split-path-query (path)
+  "The :PATH pseudo-header → :PATH-INFO (percent-decoded, lenient: a bad
+escape stays as sent, + stays) and the raw query string or NIL, as the async
+backend (#98, #114)."
   (let* ((p (or path "/"))
          (q (position #\? p)))
-    (if q
-        (values (subseq p 0 q) (subseq p (1+ q)))
-        (values p nil))))
+    (values (encoding-protocol:percent-decode (subseq p 0 q) :lenient t)
+            (and q (subseq p (1+ q))))))
 
 (defun %split-authority (authority)
   "Host and port of an :authority value. An empty or missing port is 443
@@ -359,11 +361,13 @@ or NIL.  The TLS client certificate (#42) is read once per connection."
                        :expected-type '(or null string (vector (unsigned-byte 8))))))
 
 (defun %check-list-body (body)
-  "A list body holds strings only.  Checked before the head goes out."
+  "A list body holds strings and octet vectors (#107).  Checked before the
+head goes out."
   (when (listp body)
     (dolist (chunk body)
-      (unless (stringp chunk)
-        (error 'type-error :datum chunk :expected-type 'string)))))
+      (unless (typep chunk '(or string (vector (unsigned-byte 8))))
+        (error 'type-error :datum chunk
+                           :expected-type '(or string (vector (unsigned-byte 8))))))))
 
 (defparameter +connection-headers+
   '("connection" "keep-alive" "proxy-connection" "transfer-encoding" "upgrade")
@@ -383,11 +387,12 @@ An app's Connection: close (#35) is dropped; the stream ends as usual.")
                            :end-stream end-stream :end-headers t))
 
 (defun %write-clack-body (stream body)
-  "Send BODY (list of strings, octet vector or pathname) and end the stream."
+  "Send BODY (list of strings and octet vectors, octet vector or pathname)
+and end the stream."
   (with-open-stream (out (http2/core:make-transport-output-stream stream nil nil))
     (etypecase body
       (null)
-      (cons (dolist (string body) (write-sequence (%octets string 0 nil) out)))
+      (cons (dolist (chunk body) (write-sequence (%octets chunk 0 nil) out)))
       (vector (write-sequence body out))
       (pathname
        (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8))))
@@ -539,7 +544,7 @@ connection threads."
     (multiple-value-bind (address port) (usocket:get-local-name socket)
       (reinitialize-instance server :host (usocket:host-to-hostname address)
                                     :port port))
-    (http-server-protocol:mark-running server t)
+    (setf (http-server-protocol:running-p server) t)
     server))
 
 (defmethod http-server-protocol:stop ((server http2-server) &key soft)
@@ -547,5 +552,5 @@ connection threads."
   (let ((handler (http2-server-handler server)))
     (when handler
       (ignore-errors (http2/server:stop handler))))
-  (http-server-protocol:mark-running server nil)
+  (setf (http-server-protocol:running-p server) nil)
   server)

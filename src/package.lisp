@@ -5,8 +5,8 @@
   (:export #:http-server-error
            #:http-server-bind-error
            #:http-server-start-error
-           #:http-server-not-running
            #:http-server-error-message
+           #:http-server-error-cause
            #:*http-server-backend*
            #:http-server
            #:http-server-backend
@@ -20,8 +20,6 @@
            #:server-port
            #:server-app
            #:server-log
-           #:server-running-p
-           #:mark-running
            ;; router (#15)
            #:routing-error
            #:route-not-found
@@ -34,7 +32,6 @@
            #:route-not-defined
            #:route-error-path
            #:route-error-method
-           #:route-error-cause
            #:route-allowed-methods
            #:route-redirect-location
            #:route-conflict-router
@@ -90,6 +87,7 @@
            #:match-route
            #:url-for
            #:router-app
+           #:routing-error-response
            #:route-params
            #:route-param
            #:env-route
@@ -117,7 +115,6 @@
            #:request-body-decode-error
            #:request-body-unknown-charset
            #:request-body-charset
-           #:request-body-cause
            #:match-client-cert
            #:request-media-type-p
            #:request-body-unsupported-media-type

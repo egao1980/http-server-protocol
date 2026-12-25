@@ -74,12 +74,49 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
                        :expected-type '(or null string (vector (unsigned-byte 8))))))
 
 (defun %check-response (response)
-  "A list body must hold strings only: fail before the head."
+  "A list body must hold strings and octet vectors only: fail before the head."
   (when (and (consp response) (cddr response) (listp (third response)))
     (dolist (chunk (third response))
-      (unless (stringp chunk)
-        (error 'type-error :datum chunk :expected-type 'string))))
+      (unless (typep chunk '(or string (vector (unsigned-byte 8))))
+        (error 'type-error :datum chunk
+                           :expected-type '(or string (vector (unsigned-byte 8)))))))
   response)
+
+;;; Body shapes (#107).  Woo's writer sets :CONTENT-LENGTH in the app's own
+;;; header list (a quoted constant in most apps), sends Content-Length: 0
+;;; for an empty list body on HEAD, and counts only the strings of a list
+;;; body for an HTTP/1.0 Content-Length.  So Woo gets a fresh header list,
+;;; a list body holding octet vectors as one octet vector, and on HEAD an
+;;; empty list body with the app's Content-Length as an empty vector (Woo
+;;; then keeps that length).
+
+(defun %list-octets (chunks)
+  "CHUNKS (strings, UTF-8, and octet vectors) as one octet vector."
+  (let* ((parts (mapcar (lambda (chunk)
+                          (if (stringp chunk) (encoding-protocol:encode chunk) chunk))
+                        chunks))
+         (out (make-array (reduce #'+ parts :key #'length)
+                          :element-type '(unsigned-byte 8)))
+         (start 0))
+    (dolist (part parts out)
+      (replace out part :start1 start)
+      (incf start (length part)))))
+
+(defun %woo-response (env response)
+  "RESPONSE, a checked (status headers [body]), as Woo should get it."
+  (destructuring-bind (status headers &optional (body nil body-p)) response
+    (let ((headers (copy-list headers)))
+      (cond
+        ((not body-p) (list status headers))
+        ((and (null body)
+              (eq (getf env :request-method) :head)
+              (getf headers :content-length))
+         (list status headers
+               (make-array 0 :element-type '(unsigned-byte 8))))
+        ((and (consp body)
+              (some (lambda (chunk) (typep chunk '(vector (unsigned-byte 8)))) body))
+         (list status headers (%list-octets body)))
+        (t (list status headers body))))))
 
 (defun %abort-socket (socket)
   "Close SOCKET after the bytes already queued are written."
@@ -156,7 +193,7 @@ from SERVER's client CA, or NIL."
                   (handler-case
                       (funcall response
                                (lambda (head)
-                                 (%check-response head)
+                                 (setf head (%woo-response env (%check-response head)))
                                  (%note-close env head)
                                  (let ((writer (funcall responder head)))
                                    (setf head-sent t)
@@ -173,7 +210,7 @@ from SERVER's client CA, or NIL."
                       (if head-sent
                           (%abort-socket (getf env :clack.io))
                           (funcall responder +internal-error+))))))
-              (%note-close env (%check-response response))))
+              (%note-close env (%woo-response env (%check-response response)))))
       ;; An app error or a bad list body before any head (#25): Woo's own
       ;; 500 has an empty body.
       (error (e)
@@ -238,15 +275,15 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
              (if ctx
                  (cl+ssl:with-global-context (ctx :auto-free-p t) (run-woo))
                  (run-woo))))
-      (mark-running server nil)
+      (setf (running-p server) nil)
       (setf (%thread server) nil))))
 
 (defmethod start ((server woo-server) &key (background t))
-  (when (server-running-p server)
+  (when (running-p server)
     (return-from start server))
   (setf (%failure server) nil)
   (let ((fd (%listen server)))
-    (mark-running server t)
+    (setf (running-p server) t)
     (unless background
       ;; Foreground: errors reach the caller; STOP from another thread ends it.
       (setf (%thread server) (stack-concurrency:current-thread))
@@ -262,9 +299,9 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
            :name (format nil "woo-~A" (server-port server))))
     ;; A loop that cannot start (TLS files, libev) dies at once.
     (loop repeat 20
-          while (server-running-p server)
+          while (running-p server)
           do (sleep 0.01))
-    (unless (server-running-p server)
+    (unless (running-p server)
       (error 'http-server-start-error
              :message (format nil "woo loop exited at start: ~A"
                               (or (%failure server) "no error")))))
@@ -279,10 +316,10 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
     (when (and th (not (eq th (stack-concurrency:current-thread))) (stack-concurrency:thread-alive-p th))
       (ignore-errors (stack-concurrency:interrupt-thread th (lambda () (throw '%stop nil))))
       (loop repeat 500
-            while (server-running-p server)
+            while (running-p server)
             do (sleep 0.01)))
     (setf (%thread server) nil)
-    (mark-running server nil))
+    (setf (running-p server) nil))
   server)
 
 ;; Do not auto-bind — loading Woo must not displace the Hunchentoot default.
