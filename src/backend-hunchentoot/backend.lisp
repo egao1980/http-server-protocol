@@ -473,6 +473,10 @@ else UTF-8."
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
   (let ((problem (%framing-problem (hunchentoot:headers-in request))))
+    ;; No Server header naming the software (#111): Hunchentoot adds
+    ;; "Hunchentoot <version>" unless :SERVER is set to NIL.  The app's
+    ;; own :SERVER still goes out.
+    (setf (hunchentoot:header-out :server) nil)
     (when problem
       (return-from hunchentoot:acceptor-dispatch-request
         (%refuse-framing acceptor problem))))

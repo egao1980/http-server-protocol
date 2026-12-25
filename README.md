@@ -75,6 +75,10 @@ The app contract (Clack) says what to send. When it fails:
 
 HTTP/2 app errors go to the server's `:log` (below).
 
+## Server header
+
+No backend sends a `Server` header of its own: the name and version of the server software help a peer pick known defects (#111). An app that wants one sets it, `(200 (:server "my-app") …)`, and it goes out once, as set. `check-server-header` in `tests/raw-client.lisp` runs on Hunchentoot, Woo and async; HTTP/2 has its own test.
+
 ## Unread request body, Connection: close
 
 An app may answer without reading the request body (an early 413, a 404). The next request on that keep-alive connection must not start in the leftover bytes (#35).

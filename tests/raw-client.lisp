@@ -8,7 +8,7 @@
            #:check-streaming-ok #:check-late-abort #:check-early-500
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
-           #:check-connection-close #:check-bad-framing
+           #:check-connection-close #:check-bad-framing #:check-server-header
            #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address))
 
 (in-package #:http-server-protocol/tests/raw)
@@ -120,6 +120,7 @@ no limit)."
 /early       error before the head
 /bad-list    list body with a non-string element (fails before the head)
 /empty-503   explicit 503, empty body
+/server      200 with the app's own Server: app/1
 /ignore-body 200 without reading the request body
 /echo        200, the body it read: \"n=LENGTH sum=SUM ct=TYPE cl=LENGTH-KEY\"
 /text        200, the char codes of REQUEST-BODY-TEXT: \"codes=C1,C2,...\"
@@ -130,6 +131,8 @@ no limit)."
     (cond
       ((string= path "/empty-503")
        '(503 (:retry-after "1") ()))
+      ((string= path "/server")
+       '(200 (:content-type "text/plain" :server "app/1") ("named")))
       ((string= path "/peer")
        (list 200 (list :content-type "text/plain")
              (list (format nil "addr=~A port=~A" (getf env :remote-addr)
@@ -417,6 +420,41 @@ a next request, sent after the reply, gets no answer."
              (rove:ok (= 1 (count-of "HTTP/1.1" text))
                       (format nil "~A: one response" label))
              (rove:ok closed-p (format nil "~A: connection closed" label)))))
+
+;;; The Server header (#111), backend-neutral: none unless the app sets one.
+
+(defun %head-lines (text)
+  "The header lines of the first reply in TEXT, lower case."
+  (let ((end (or (header-end text) (length text))))
+    (loop with start = 0
+          for crlf = (search (format nil "~C~C" #\Return #\Newline) text
+                             :start2 start :end2 end)
+          while crlf
+          collect (string-downcase (subseq text start crlf))
+          do (setf start (+ crlf 2)))))
+
+(defun %server-lines (text)
+  (remove-if-not (lambda (line) (eql 0 (search "server:" line)))
+                 (%head-lines text)))
+
+(defun check-server-header (port)
+  "No Server header on app answers, errors and refusals; the app's own one
+ goes out once, as set."
+  (flet ((check-none (label request)
+           (let ((text (raw-exchange port request :timeout 3)))
+             (rove:ok (search "HTTP/1.1" text) (format nil "~A: answered" label))
+             (rove:ok (null (%server-lines text))
+                      (format nil "~A: no Server header ~S" label
+                              (%server-lines text))))))
+    (check-none "stream 200" (get-request "/ok" :close t))
+    (check-none "list 200" (get-request "/ignore-body" :close t))
+    (check-none "500" (get-request "/early" :close t))
+    (destructuring-bind (label headers body) (first +bad-framing+)
+      (check-none (format nil "400 ~A" label)
+                  (%framing-request "/echo" headers body))))
+  (let ((text (raw-exchange port (get-request "/server" :close t) :timeout 3)))
+    (rove:ok (equal '("server: app/1") (%server-lines text))
+             (format nil "the app's Server header: ~S" (%server-lines text)))))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns

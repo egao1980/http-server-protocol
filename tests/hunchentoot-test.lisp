@@ -260,3 +260,9 @@
 (deftest bad-framing-is-400-and-close
   (%with-streaming-server (port log)
     (check-bad-framing port)))
+
+;;; #111: no Server header naming the software.
+
+(deftest no-server-header
+  (%with-streaming-server (port log)
+    (check-server-header port)))

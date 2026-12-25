@@ -91,6 +91,10 @@
   (%with-async (port)
     (check-bad-framing port)))
 
+(deftest async-no-server-header
+  (%with-async (port)
+    (check-server-header port)))
+
 (deftest async-port-0-reports-the-bound-port
   (%with-async (port)
     (ok (plusp port) "SERVER-PORT is the bound port")

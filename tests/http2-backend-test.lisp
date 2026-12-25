@@ -182,6 +182,25 @@
           (ok (eq :ok status))
           (ok (eql 500 code)))))))
 
+;;; #111: no Server header naming the software; the app's own goes out.
+
+(deftest h2-no-server-header
+  (%with-h2 (port)
+    (flet ((server-headers (headers)
+             (remove-if-not (lambda (h) (string-equal "server" (string (car h))))
+                            headers)))
+      (dolist (path '("/ok" "/ignore-body" "/early"))
+        (multiple-value-bind (status body code headers) (%fetch port path)
+          (declare (ignore body code))
+          (ok (eq :ok status) path)
+          (ok (null (server-headers headers))
+              (format nil "~A: no Server header ~S" path headers))))
+      (multiple-value-bind (status body code headers) (%fetch port "/server")
+        (declare (ignore body code))
+        (ok (eq :ok status))
+        (ok (equal '("app/1") (mapcar #'cdr (server-headers headers)))
+            (format nil "the app's Server header: ~S" headers))))))
+
 (deftest h2-empty-503-keeps-empty-body
   (%with-h2 (port)
     (multiple-value-bind (status body code headers) (%fetch port "/empty-503")
