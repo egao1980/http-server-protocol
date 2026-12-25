@@ -19,8 +19,6 @@
            #:server-port
            #:server-app
            #:server-log
-           #:server-running-p
-           #:mark-running
            ;; router (#15)
            #:routing-error
            #:route-not-found

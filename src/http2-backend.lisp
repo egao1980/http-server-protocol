@@ -542,7 +542,7 @@ connection threads."
     (multiple-value-bind (address port) (usocket:get-local-name socket)
       (reinitialize-instance server :host (usocket:host-to-hostname address)
                                     :port port))
-    (http-server-protocol:mark-running server t)
+    (setf (http-server-protocol:running-p server) t)
     server))
 
 (defmethod http-server-protocol:stop ((server http2-server) &key soft)
@@ -550,5 +550,5 @@ connection threads."
   (let ((handler (http2-server-handler server)))
     (when handler
       (ignore-errors (http2/server:stop handler))))
-  (http-server-protocol:mark-running server nil)
+  (setf (http-server-protocol:running-p server) nil)
   server)

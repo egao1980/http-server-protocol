@@ -686,7 +686,7 @@ server_address: port 0 and a host name are resolved now."
 
 (defmethod start ((server hunchentoot-server) &key (background t))
   (declare (ignore background))
-  (when (server-running-p server)
+  (when (running-p server)
     (return-from start server))
   (let* ((ssl (and (%ssl-cert server) (%ssl-key server)))
          (class (%clack-acceptor-class :ssl ssl)))
@@ -722,7 +722,7 @@ server_address: port 0 and a host name are resolved now."
             (hunchentoot:start acceptor)
             (setf (%acceptor server) acceptor)
             (%note-bound-address server acceptor)
-            (mark-running server t))
+            (setf (running-p server) t))
         (error (e)
           (error 'http-server-bind-error
                  :message (format nil "hunchentoot start failed: ~a" e))))))
@@ -736,7 +736,7 @@ server_address: port 0 and a host name are resolved now."
         (error (e)
           (warn "hunchentoot stop: ~a" e)))
       (setf (%acceptor server) nil)
-      (mark-running server nil)))
+      (setf (running-p server) nil)))
   server)
 
 (use-hunchentoot-backend)

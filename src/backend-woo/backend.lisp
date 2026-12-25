@@ -275,15 +275,15 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
              (if ctx
                  (cl+ssl:with-global-context (ctx :auto-free-p t) (run-woo))
                  (run-woo))))
-      (mark-running server nil)
+      (setf (running-p server) nil)
       (setf (%thread server) nil))))
 
 (defmethod start ((server woo-server) &key (background t))
-  (when (server-running-p server)
+  (when (running-p server)
     (return-from start server))
   (setf (%failure server) nil)
   (let ((fd (%listen server)))
-    (mark-running server t)
+    (setf (running-p server) t)
     (unless background
       ;; Foreground: errors reach the caller; STOP from another thread ends it.
       (setf (%thread server) (stack-concurrency:current-thread))
@@ -299,9 +299,9 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
            :name (format nil "woo-~A" (server-port server))))
     ;; A loop that cannot start (TLS files, libev) dies at once.
     (loop repeat 20
-          while (server-running-p server)
+          while (running-p server)
           do (sleep 0.01))
-    (unless (server-running-p server)
+    (unless (running-p server)
       (error 'http-server-start-error
              :message (format nil "woo loop exited at start: ~A"
                               (or (%failure server) "no error")))))
@@ -316,10 +316,10 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
     (when (and th (not (eq th (stack-concurrency:current-thread))) (stack-concurrency:thread-alive-p th))
       (ignore-errors (stack-concurrency:interrupt-thread th (lambda () (throw '%stop nil))))
       (loop repeat 500
-            while (server-running-p server)
+            while (running-p server)
             do (sleep 0.01)))
     (setf (%thread server) nil)
-    (mark-running server nil))
+    (setf (running-p server) nil))
   server)
 
 ;; Do not auto-bind — loading Woo must not displace the Hunchentoot default.

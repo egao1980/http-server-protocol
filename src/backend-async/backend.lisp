@@ -161,7 +161,7 @@ response is done when its function returns."
   (setf (%listener server) nil (%tls-context server) nil
         (%event-loop server) nil (%event-backend server) nil
         (%loop-done server) t)
-  (mark-running server nil))
+  (setf (running-p server) nil))
 
 (defun %launch (server listener ctx background)
   (let ((backend (uv:make-libuv-backend)))
@@ -179,7 +179,7 @@ response is done when its function returns."
           (%event-loop server) (ev:make-event-loop backend)
           (%loop-done server) nil
           (%loop-thread server) nil)
-    (mark-running server t)
+    (setf (running-p server) t)
     (setf (%acceptor server)
           (cc:make-thread (lambda () (%accept-loop server))
                           :name (format nil "async-server ~D accept" (server-port server))))
@@ -189,7 +189,7 @@ response is done when its function returns."
                             :name (format nil "async-server ~D loop" (server-port server)))))))
 
 (defmethod start ((server async-server) &key (background t))
-  (when (server-running-p server)
+  (when (running-p server)
     (return-from start server))
   (let* ((ctx (%make-tls-context server))
          (listener
@@ -266,7 +266,7 @@ wait for their tasks.  The caller's own task, if any, is not waited for."
 (defmethod stop ((server async-server) &key soft)
   (let (listener acceptor)
     (cc:with-lock ((%lock server))
-      (when (or (not (server-running-p server)) (%stopping server))
+      (when (or (not (running-p server)) (%stopping server))
         (return-from stop server))
       (setf (%stopping server) t
             listener (%listener server)
@@ -283,5 +283,5 @@ wait for their tasks.  The caller's own task, if any, is not waited for."
     (setf (%tls-context server) nil (%listener server) nil (%acceptor server) nil
           (%loop-thread server) nil (%permits server) nil
           (%event-loop server) nil (%event-backend server) nil)
-    (mark-running server nil))
+    (setf (running-p server) nil))
   server)
