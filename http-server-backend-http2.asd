@@ -9,7 +9,7 @@
                (:version "cl-stack-ssl" "3.5.9.10")
                ;; 2.2.1 exports GET-SETTINGS, VANILLA-SERVER-CONNECTION and the
                ;; error codes (#50, #87)
-               (:version "http2/server/threaded" "2.2.1")
+               (:version "http2/server/threaded" "2.2.3")
                (:version "encoding-protocol" "0.3.0")
                "flexi-streams" "usocket" "trivial-garbage")
   :properties (:cl-repo (:ci (:with ("mgl-pax" "dref" "autoload"))))
