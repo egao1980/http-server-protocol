@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-async"
-  :version "0.1.1"
+  :version "0.1.2"
   :description "http-server-protocol backend: HTTP/1.1 on io-socket and event-backend-libuv"
   :author "Nikolai Matiushev"
   :license "MIT"
