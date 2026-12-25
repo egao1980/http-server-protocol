@@ -12,10 +12,6 @@
   (busy nil)                            ; between a request head and its reply
   (extra '()))                          ; env keys of the TLS peer
 
-(deftype %connection-error ()
-  "What ends one connection: its peer, the network, TLS or a timeout."
-  '(or stream-error io:io-socket-error cl-stack-ssl:cl+ssl-error))
-
 (defun %accept-loop (server)
   "Take connections until the listener closes, one worker permit each."
   (let ((listener (%listener server))

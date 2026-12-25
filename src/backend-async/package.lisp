@@ -3,6 +3,7 @@
   (:local-nicknames (#:hp #:http-protocol)
                     (#:io #:io-socket)
                     (#:ip #:ip-protocol)
+                    (#:enc #:encoding-protocol)
                     (#:ev #:event-protocol)
                     (#:uv #:event-backend-libuv)
                     (#:cc #:concurrency-protocol))

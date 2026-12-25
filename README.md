@@ -199,7 +199,7 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
-- `http-server-backend-async` 0.1.2: `:remote-addr` / `:remote-port` are the client's (io-socket 0.15.0 peer readers, text through ip-protocol) (#106).
+- `http-server-backend-async` 0.1.2: `:remote-addr` / `:remote-port` are the client's (io-socket 0.15.0 peer readers, text through ip-protocol) (#106). `:path-info` is percent-decoded (encoding-protocol, lenient: a bad escape stays as sent; `+` stays); the query string stays raw. A client that goes away mid-reply is logged as `connection closed: …`, not as an app error (#98).
 - `http-server-backend-async` 0.1.1: needs cl-stack-ssl >= 3.5.9.16 (`cl+ssl-error`); an older installed copy no longer passes the load (#102).
 - `http-server-backend-async` 0.1.0: new first-party HTTP/1.1 backend, `make-async-backend (&key ssl-client-ca ssl-client-verify max-workers read-timeout)` (defaults 100 workers, 20 s). One task per connection on event-backend-libuv, keep-alive, pipelining, chunked streaming, TLS through cl-stack-ssl; over `max-workers` new connections wait in the listen backlog. Needs http-protocol 0.12.0. Not yet: `:remote-addr` / `:remote-port` (NIL, egao1980/io-protocol#82), decoded `:path-info` (#98), mutual TLS test and default-backend decision (#99). Hunchentoot stays the default (#49).
 - `http-server-protocol` 0.10.0: `request-media-type-p`; `:require-type` on `request-body-octets` / `request-body-text` signals `request-body-unsupported-media-type` (415, restart `continue`) before the body is read (#64).

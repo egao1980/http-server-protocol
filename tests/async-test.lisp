@@ -127,6 +127,60 @@
                    body)))
         (usocket:socket-close socket)))))
 
+(defun %path-app (env)
+  "Answers :PATH-INFO and :QUERY-STRING."
+  (list 200 '(:content-type "text/plain")
+        (list (format nil "path=~A query=~A" (getf env :path-info)
+                      (getf env :query-string)))))
+
+(deftest async-path-info-is-decoded
+  ;; #98: %XX in the path is decoded, + stays (RFC 3986 path, not a form);
+  ;; the query string stays raw; a bad escape is kept as it came.
+  (let ((server (srv:serve #'%path-app :host "127.0.0.1" :port 0
+                                       :log (make-broadcast-stream)
+                                       :backend (async:make-async-backend))))
+    (unwind-protect
+         (flet ((body (target)
+                  (let ((reply (raw-exchange (srv:server-port server)
+                                             (get-request target :close t))))
+                    (subseq reply (header-end reply)))))
+           (ok (equal "path=/a b/c+d query=x=%20" (body "/a%20b/c+d?x=%20")))
+           (ok (equal "path=/a%zz query=NIL" (body "/a%zz")))
+           (ok (equal "path=/p q query=NIL" (body "http://localhost/p%20q"))))
+      (srv:stop server))))
+
+(defun %endless-app (env)
+  "Streams 64 KiB chunks until the write fails (at most 10 s)."
+  (declare (ignore env))
+  (lambda (responder)
+    (let ((w (funcall responder '(200 (:content-type "text/plain"))))
+          (chunk (make-string 65536 :initial-element #\x))
+          (end (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
+      (funcall w "partial ")
+      (loop while (< (get-internal-real-time) end)
+            do (funcall w chunk))
+      (funcall w "" :close t))))
+
+(deftest async-peer-gone-is-not-an-app-error
+  ;; #98: a client that goes away mid-reply is logged as a closed
+  ;; connection, not as an app error after the response head.
+  (let* ((log (make-string-output-stream))
+         (server (srv:serve #'%endless-app :host "127.0.0.1" :port 0 :log log
+                                           :backend (async:make-async-backend)))
+         (text ""))
+    (unwind-protect
+         (progn
+           (raw-exchange (srv:server-port server) (get-request "/")
+                         :until (lambda (reply) (search "partial " reply)))
+           (loop repeat 250
+                 do (setf text (concatenate 'string text
+                                            (get-output-stream-string log)))
+                 until (search "connection closed" text)
+                 do (sleep 0.02))
+           (ok (search "connection closed" text) text)
+           (ok (zerop (count-of "after the response head" text)) text))
+      (srv:stop server))))
+
 (deftest async-bind-failure-signals
   (let ((first (srv:serve #'contract-app :host "127.0.0.1" :port 0
                                          :log (make-broadcast-stream)

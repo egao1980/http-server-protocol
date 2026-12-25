@@ -8,6 +8,10 @@
   '(500 (:content-type "text/plain") ("Internal Server Error"))
   "The 500 every backend sends for an app error before the head.")
 
+(deftype %connection-error ()
+  "What ends one connection: its peer, the network, TLS or a timeout."
+  '(or stream-error io:io-socket-error cl-stack-ssl:cl+ssl-error))
+
 (defstruct (exchange (:constructor make-exchange (stream version method close log)))
   "One request's response on a connection."
   (stream nil :read-only t)             ; binary output stream of the connection
@@ -17,7 +21,8 @@
   (log nil :read-only t)                ; function of (control &rest args)
   (head-sent nil)
   (body nil)                            ; streamed body stream, or NIL
-  (finished nil))
+  (finished nil)
+  (peer-error nil))
 
 (defun %close-token-p (value)
   "True when the Connection field VALUE lists the token close."
@@ -63,6 +68,13 @@ out; the app's Connection: close closes EXCHANGE."
       (hp:coerce-to-octets chunk)
       (error 'type-error :datum chunk
                          :expected-type '(or string (vector (unsigned-byte 8))))))
+
+(defun %on-wire (exchange thunk)
+  "Call THUNK, a write to the client.  A %CONNECTION-ERROR in it is the
+peer's (#98): noted in EXCHANGE so %RESPOND does not log it as the app's."
+  (handler-bind ((%connection-error
+                   (lambda (e) (setf (exchange-peer-error exchange) e))))
+    (funcall thunk)))
 
 (defun %write-head (exchange status fields)
   "Status line and FIELDS, plus one Connection: close when EXCHANGE closes."
@@ -166,7 +178,7 @@ streamed body and returns its writer; (status headers body) is sent whole."
                   (chunked (hp:make-chunked-output-stream stream))
                   (t stream)))
       (lambda (data &key (start 0) end close &allow-other-keys)
-        (%write-chunk exchange data start end close)))))
+        (%on-wire exchange (lambda () (%write-chunk exchange data start end close)))))))
 
 (defun %fail (exchange condition status)
   "After the head: log once and abort.  Before it: STATUS (500 is logged)."
@@ -183,17 +195,23 @@ streamed body and returns its writer; (status headers body) is sent whole."
 
 (defun %respond (exchange app env)
   "Call APP with ENV and send its response on EXCHANGE.  An error before the
-head sends one error response; an error after it aborts the connection."
+head sends one error response; an error after it aborts the connection.  A
+peer that went away is no app error: it ends the connection (#98)."
   (handler-case
       (let ((response (funcall app env)))
         (cond ((functionp response)
-               (funcall response (lambda (head) (%start-response exchange head)))
+               (funcall response
+                        (lambda (head)
+                          (%on-wire exchange (lambda () (%start-response exchange head)))))
                (unless (exchange-head-sent exchange)
                  (error "The delayed response returned without a head."))
-               (%finish exchange))
-              (t (%send-list exchange response))))
+               (%on-wire exchange (lambda () (%finish exchange))))
+              (t (%on-wire exchange (lambda () (%send-list exchange response))))))
     ;; A bad request body the app read: its status (400), then close.
     (hp:http-request-error (e)
       (%fail exchange e (hp:request-error-status e)))
     (error (e)
-      (%fail exchange e 500))))
+      (if (eq e (exchange-peer-error exchange))
+          (progn (setf (exchange-close exchange) t)
+            (error e))
+          (%fail exchange e 500)))))

@@ -9,6 +9,7 @@
                (:version "http-protocol" "0.12.0")
                (:version "io-socket" "0.15.0")
                (:version "ip-protocol" "0.3.0")
+               (:version "encoding-protocol" "0.22.0")
                (:version "cl-stack-ssl" "3.5.9.16")
                "event-protocol"
                "event-backend-libuv"

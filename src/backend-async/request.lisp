@@ -65,7 +65,7 @@ identical repeats; this backend refuses them like the others (#63, #57)."
          (query (position #\? path)))
     (list* :request-method method
            :script-name ""
-           :path-info (subseq path 0 query)
+           :path-info (enc:percent-decode (subseq path 0 query) :lenient t)
            :query-string (and query (subseq path (1+ query)))
            :request-uri target
            :server-name (or (%host-name (%header headers "host")) server-name)
