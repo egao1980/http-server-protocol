@@ -1,0 +1,30 @@
+(defsystem "http-server-backend-async"
+  :version "0.1.0"
+  :description "http-server-protocol backend: HTTP/1.1 on io-socket and event-backend-libuv"
+  :author "Nikolai Matiushev"
+  :license "MIT"
+  ;; Contract (#49): see the README section "Async backend (#49, contract)".
+  ;; The HTTP/1.1 wire codec comes from http-protocol (http-protocol#108).
+  :depends-on ((:version "http-server-protocol" "0.9.0")
+               "http-protocol"
+               "io-socket"
+               "cl-stack-ssl"
+               "event-protocol"
+               "event-backend-libuv"
+               (:version "concurrency-protocol" "0.1.0"))
+  :serial t
+  :pathname "src/backend-async"
+  :components ((:file "package")
+               (:file "backend"))
+  :in-order-to ((test-op (test-op "http-server-backend-async/tests"))))
+
+(defsystem "http-server-backend-async/tests"
+  :depends-on ("http-server-backend-async" (:version "rove" "0.15.1") "usocket"
+               "concurrency-protocol" "cl+ssl")
+  :pathname "tests"
+  :serial t
+  :components ((:file "raw-client")
+               (:file "async-test"))
+  :perform (test-op (o c)
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))

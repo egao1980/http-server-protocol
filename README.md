@@ -185,6 +185,17 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 (add-route router "/admin" #'admin :client-cert :required)
 ```
 
+## Async backend (#49, contract)
+
+A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as the default. Locked decisions:
+
+- **System:** `http-server-backend-async` in this repository, like the other three backends (`src/backend-async/`, package `http-server-backend-async`). Version 0.1.0.
+- **API:** `make-async-backend (&key ssl-client-ca ssl-client-verify max-workers read-timeout)` returns an `async-backend`; `serve … :backend (make-async-backend)` as with the others. Server class `async-server`. Nothing else is exported.
+- **Sockets:** `io-socket` (`socket-listen`, `socket-accept`, `close-listener`); TLS through `cl-stack-ssl`. Connections run as tasks on `event-protocol` with `event-backend-libuv`; locks through `concurrency-protocol`. No usocket, no bordeaux-threads.
+- **Wire format:** the HTTP/1.1 request head, body framing and chunked streams come from `http-protocol` (egao1980/http-protocol#108, a prerequisite). No parser in the backend.
+- **Contract:** the shared raw-client checks the woo and hunchentoot suites run (streaming, late abort, early 500, empty 503, unread body, request body, `Connection: close`, bad framing, bound address, port 0), bind failure, refused half TLS config and TLS. Sealed tests: `tests/async-test.lisp` (14 tests; all pass today with the woo backend standing in for `make-async-backend`). Mutual TLS (`:ssl-client-ca`, `:ssl-client-verify`) follows the "Mutual TLS" section; its test is added after 0.1.0.
+- **Not in 0.1.0:** HTTP/2, WebSocket upgrade, Windows-specific code paths beyond what io-socket gives.
+
 ## Changes
 
 - `http-server-protocol` 0.10.0: `request-media-type-p`; `:require-type` on `request-body-octets` / `request-body-text` signals `request-body-unsupported-media-type` (415, restart `continue`) before the body is read (#64).
