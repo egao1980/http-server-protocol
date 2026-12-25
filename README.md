@@ -187,6 +187,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 
 ## Changes
 
+- `http-server-protocol` 0.10.0: `request-media-type-p`; `:require-type` on `request-body-octets` / `request-body-text` signals `request-body-unsupported-media-type` (415, restart `continue`) before the body is read (#64).
 - `http-server-backend-http2` 0.9.0: http2 is a declared dependency (`http2/server/threaded` 2.2.3) and the backend uses its exported symbols only: no `find-symbol`, `eval` or load at run time (#50, #87). The TLS context outlives the connection threads: a connection accepted as STOP ran faulted in `SSL_new` (#92). An `:authority` with an empty port (`host:`) is port 443, not a 500 (#83).
 - `http-server-backend-hunchentoot` 0.6.5: a NIL body on 204 / 304 sends the head only, with no warning (#81); STOP ends idle keep-alive workers (#80); locks through concurrency-protocol.
 - `http-server-backend-woo` 0.6.5: calls `clack.handler.woo:run` directly (#50).
