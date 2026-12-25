@@ -205,6 +205,11 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-protocol` 0.11.0 (breaking): one running flag, the `running-p` accessor; `server-running-p` and `mark-running` are gone (#88). `http-server-not-running` is gone: it was never signalled (#95). One `cause` slot on `http-server-error`, reader `http-server-error-cause`; `route-error-cause` and `request-body-cause` are gone, and reports come from the slots (#90). `router-app` answers through the exported generic `routing-error-response (condition env)` (#84).
+- `http-server-backend-hunchentoot` 0.7.0: no `Server` header naming the software (#111). A list body may hold octet vectors; HEAD keeps the app's `Content-Length`; a string `Content-Length` is accepted (#107). On Windows a port in use is a bind error, not a second listener (#105).
+- `http-server-backend-woo` 0.7.0: list bodies with octet vectors, HEAD `Content-Length`; the app's header list is no longer changed in place (#107).
+- `http-server-backend-async` 0.2.0: HEAD keeps the app's `Content-Length` (#107); repeated `Content-Length` is refused by http-protocol 0.13.0, the local check is gone (#104).
+- `http-server-backend-http2` 0.10.0: a list body may hold octet vectors (#107). Needs http-server-protocol 0.11.0 (`running-p`).
 - `http-server-backend-http2` 0.9.1: needs http2 2.2.4: STOP no longer interrupts the listener, so a server stopped right after it started no longer leaves an OpenSSL lock held and hangs the next TLS server (#93).
 - `http-server-backend-async` 0.1.2: `:remote-addr` / `:remote-port` are the client's (io-socket 0.15.0 peer readers, text through ip-protocol) (#106). `:path-info` is percent-decoded (encoding-protocol, lenient: a bad escape stays as sent; `+` stays); the query string stays raw. A client that goes away mid-reply is logged as `connection closed: …`, not as an app error (#98). Mutual TLS tests for the async backend, required and optional per route (#99).
 - `http-server-backend-async` 0.1.1: needs cl-stack-ssl >= 3.5.9.16 (`cl+ssl-error`); an older installed copy no longer passes the load (#102).
