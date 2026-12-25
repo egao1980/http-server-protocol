@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-http2"
-  :version "0.9.0"
+  :version "0.9.1"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -9,7 +9,7 @@
                (:version "cl-stack-ssl" "3.5.9.10")
                ;; 2.2.1 exports GET-SETTINGS, VANILLA-SERVER-CONNECTION and the
                ;; error codes (#50, #87)
-               (:version "http2/server/threaded" "2.2.3")
+               (:version "http2/server/threaded" "2.2.4")
                (:version "encoding-protocol" "0.3.0")
                "flexi-streams" "usocket" "trivial-garbage")
   :properties (:cl-repo (:ci (:with ("mgl-pax" "dref" "autoload"))))

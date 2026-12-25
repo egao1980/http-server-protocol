@@ -103,6 +103,84 @@
                                :log (make-broadcast-stream)
                                :backend (async:make-async-backend)))))
 
+(deftest async-env-has-the-peer-address
+  ;; #106: :REMOTE-ADDR and :REMOTE-PORT are the client's.
+  (%with-async (port)
+    (let* ((socket (usocket:socket-connect "127.0.0.1" port
+                                           :element-type '(unsigned-byte 8)
+                                           :timeout 5))
+           (stream (usocket:socket-stream socket)))
+      (unwind-protect
+           (progn
+             (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
+                                  (get-request "/peer" :close t))
+                             stream)
+             (force-output stream)
+             (let* ((reply (with-output-to-string (out)
+                             (loop for byte = (read-byte stream nil)
+                                   while byte
+                                   do (write-char (code-char byte) out))))
+                    (body (subseq reply (header-end reply))))
+               (ok (string= (format nil "addr=127.0.0.1 port=~D"
+                                    (usocket:get-local-port socket))
+                            body)
+                   body)))
+        (usocket:socket-close socket)))))
+
+(defun %path-app (env)
+  "Answers :PATH-INFO and :QUERY-STRING."
+  (list 200 '(:content-type "text/plain")
+        (list (format nil "path=~A query=~A" (getf env :path-info)
+                      (getf env :query-string)))))
+
+(deftest async-path-info-is-decoded
+  ;; #98: %XX in the path is decoded, + stays (RFC 3986 path, not a form);
+  ;; the query string stays raw; a bad escape is kept as it came.
+  (let ((server (srv:serve #'%path-app :host "127.0.0.1" :port 0
+                                       :log (make-broadcast-stream)
+                                       :backend (async:make-async-backend))))
+    (unwind-protect
+         (flet ((body (target)
+                  (let ((reply (raw-exchange (srv:server-port server)
+                                             (get-request target :close t))))
+                    (subseq reply (header-end reply)))))
+           (ok (equal "path=/a b/c+d query=x=%20" (body "/a%20b/c+d?x=%20")))
+           (ok (equal "path=/a%zz query=NIL" (body "/a%zz")))
+           (ok (equal "path=/p q query=NIL" (body "http://localhost/p%20q"))))
+      (srv:stop server))))
+
+(defun %endless-app (env)
+  "Streams 64 KiB chunks until the write fails (at most 10 s)."
+  (declare (ignore env))
+  (lambda (responder)
+    (let ((w (funcall responder '(200 (:content-type "text/plain"))))
+          (chunk (make-string 65536 :initial-element #\x))
+          (end (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
+      (funcall w "partial ")
+      (loop while (< (get-internal-real-time) end)
+            do (funcall w chunk))
+      (funcall w "" :close t))))
+
+(deftest async-peer-gone-is-not-an-app-error
+  ;; #98: a client that goes away mid-reply is logged as a closed
+  ;; connection, not as an app error after the response head.
+  (let* ((log (make-string-output-stream))
+         (server (srv:serve #'%endless-app :host "127.0.0.1" :port 0 :log log
+                                           :backend (async:make-async-backend)))
+         (text ""))
+    (unwind-protect
+         (progn
+           (raw-exchange (srv:server-port server) (get-request "/")
+                         :until (lambda (reply) (search "partial " reply)))
+           (loop repeat 250
+                 do (setf text (concatenate 'string text
+                                            (get-output-stream-string log)))
+                 until (search "connection closed" text)
+                 do (sleep 0.02))
+           (ok (search "connection closed" text) text)
+           (ok (zerop (count-of "after the response head" text)) text))
+      (srv:stop server))))
+
 (deftest async-bind-failure-signals
   (let ((first (srv:serve #'contract-app :host "127.0.0.1" :port 0
                                          :log (make-broadcast-stream)
@@ -130,3 +208,92 @@
                                                  :timeout 2)
                        (error () ""))))
         "no plaintext answer")))
+
+;;; #99: mutual TLS, as the README section "Mutual TLS" and the hunchentoot
+;;; suite (hunchentoot-mtls-test.lisp).
+
+(defun %mtls-get (port &key certificate key (path "/") (until "hello"))
+  "GET PATH over TLS, verifying the server against tests/certs/ca.crt, with an
+optional client CERTIFICATE and KEY → the reply up to the line holding UNTIL."
+  (let ((socket (usocket:socket-connect "127.0.0.1" port
+                                        :element-type '(unsigned-byte 8) :timeout 5)))
+    (unwind-protect
+         (let ((ctx (cl+ssl:make-context :verify-location (namestring (%pki "ca.crt")))))
+           (unwind-protect
+                (cl+ssl:with-global-context (ctx)
+                  (let ((tls (cl+ssl:make-ssl-client-stream
+                              (usocket:socket-stream socket)
+                              :hostname "localhost" :verify :required
+                              :certificate certificate :key key
+                              :external-format :latin-1)))
+                    (unwind-protect
+                         (progn
+                           (write-string (get-request path :close t) tls)
+                           (force-output tls)
+                           (with-output-to-string (out)
+                             (handler-case
+                                 (loop for line = (read-line tls nil)
+                                       while line
+                                       do (write-line line out)
+                                       until (search until line))
+                               (cl-stack-ssl:cl+ssl-error () nil))))
+                      (close tls))))
+             (cl+ssl:ssl-ctx-free ctx)))
+      (usocket:socket-close socket))))
+
+(defun %mtls-router ()
+  (let ((r (srv:make-router))
+        (hello (lambda (env)
+                 (declare (ignore env))
+                 '(200 (:content-type "text/plain") ("hello")))))
+    (srv:add-route r "/" hello)
+    (srv:add-route r "/mtls" hello :client-cert :required)
+    (srv:add-route r "/who"
+                   (lambda (env)
+                     (list 200 '(:content-type "text/plain")
+                           (list (format nil "cert=~:[none~;der~] verified=~:[no~;yes~] end"
+                                         (srv:env-client-cert env)
+                                         (srv:client-cert-verified-p env))))))
+    (srv:router-app r)))
+
+(defun %serve-mtls (verify)
+  (srv:serve (%mtls-router) :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                            :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+                            :backend (async:make-async-backend :ssl-client-ca (namestring (%pki "ca.crt"))
+                                                               :ssl-client-verify verify)))
+
+(deftest async-mutual-tls-required
+  #+windows (skip "TLS test client: Windows")
+  #-windows
+  (let* ((server (%serve-mtls :required))
+         (port (srv:server-port server))
+         (client (list :certificate (namestring (%pki "client.crt"))
+                       :key (namestring (%pki "client.key")))))
+    (unwind-protect
+         (progn
+           (testing "a client certificate from the CA is accepted"
+             (ok (search "cert=der verified=yes"
+                         (apply #'%mtls-get port :path "/who" :until "verified=" client))))
+           (testing "no client certificate: the handshake fails"
+             (ok (not (search "hello" (handler-case (%mtls-get port)
+                                        (error () "")))))))
+      (srv:stop server))))
+
+(deftest async-mutual-tls-optional-per-route
+  #+windows (skip "TLS test client: Windows")
+  #-windows
+  (let* ((server (%serve-mtls :optional))
+         (port (srv:server-port server))
+         (client (list :certificate (namestring (%pki "client.crt"))
+                       :key (namestring (%pki "client.key")))))
+    (unwind-protect
+         (progn
+           (testing "no client certificate: the handshake works"
+             (ok (search "hello" (%mtls-get port)) "open route")
+             (ok (search "cert=none verified=no" (%mtls-get port :path "/who" :until "verified=")))
+             (ok (search " 403" (%mtls-get port :path "/mtls" :until "HTTP/"))
+                 "route that needs one: 403"))
+           (testing "a client certificate from the CA"
+             (ok (search "hello" (apply #'%mtls-get port :path "/mtls" client))
+                 "route that needs one: 200")))
+      (srv:stop server))))

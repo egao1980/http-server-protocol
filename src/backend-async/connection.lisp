@@ -12,10 +12,6 @@
   (busy nil)                            ; between a request head and its reply
   (extra '()))                          ; env keys of the TLS peer
 
-(deftype %connection-error ()
-  "What ends one connection: its peer, the network, TLS or a timeout."
-  '(or stream-error io:io-socket-error cl-stack-ssl:cl+ssl-error))
-
 (defun %accept-loop (server)
   "Take connections until the listener closes, one worker permit each."
   (let ((listener (%listener server))
@@ -147,6 +143,10 @@ stays open."
                              :scheme (if (%tls-context server) "https" "http")
                              :server-name (server-host server)
                              :server-port (server-port server)
+                             :remote-addr
+                             (%ip-text (io:deadline-stream-peer-host (connection-raw conn)))
+                             :remote-port
+                             (io:deadline-stream-peer-port (connection-raw conn))
                              :extra (connection-extra conn))))
         (when (and (not (eq kind :none)) (%expects-continue-p version headers))
           (hp:write-response-head stream 100 '())

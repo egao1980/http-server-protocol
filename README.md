@@ -170,7 +170,7 @@ Locked decisions:
 
 ## Mutual TLS
 
-`:ssl-client-ca` + `:ssl-client-verify` on `make-hunchentoot-backend`, `make-woo-backend` and `make-http2-server-backend` (#42):
+`:ssl-client-ca` + `:ssl-client-verify` on `make-hunchentoot-backend`, `make-woo-backend`, `make-http2-server-backend` (#42) and `make-async-backend` (#99):
 
 - `:required` (default with a CA): the handshake fails without a client certificate from that CA.
 - `:optional`: the server asks for one, the handshake goes on without it; routes decide.
@@ -199,6 +199,8 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-backend-http2` 0.9.1: needs http2 2.2.4: STOP no longer interrupts the listener, so a server stopped right after it started no longer leaves an OpenSSL lock held and hangs the next TLS server (#93).
+- `http-server-backend-async` 0.1.2: `:remote-addr` / `:remote-port` are the client's (io-socket 0.15.0 peer readers, text through ip-protocol) (#106). `:path-info` is percent-decoded (encoding-protocol, lenient: a bad escape stays as sent; `+` stays); the query string stays raw. A client that goes away mid-reply is logged as `connection closed: …`, not as an app error (#98). Mutual TLS tests for the async backend, required and optional per route (#99).
 - `http-server-backend-async` 0.1.1: needs cl-stack-ssl >= 3.5.9.16 (`cl+ssl-error`); an older installed copy no longer passes the load (#102).
 - `http-server-backend-async` 0.1.0: new first-party HTTP/1.1 backend, `make-async-backend (&key ssl-client-ca ssl-client-verify max-workers read-timeout)` (defaults 100 workers, 20 s). One task per connection on event-backend-libuv, keep-alive, pipelining, chunked streaming, TLS through cl-stack-ssl; over `max-workers` new connections wait in the listen backlog. Needs http-protocol 0.12.0. Not yet: `:remote-addr` / `:remote-port` (NIL, egao1980/io-protocol#82), decoded `:path-info` (#98), mutual TLS test and default-backend decision (#99). Hunchentoot stays the default (#49).
 - `http-server-protocol` 0.10.0: `request-media-type-p`; `:require-type` on `request-body-octets` / `request-body-text` signals `request-body-unsupported-media-type` (415, restart `continue`) before the body is read (#64).

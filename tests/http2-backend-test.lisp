@@ -438,3 +438,23 @@ on its default signature algorithms).  NIL for any other curl."
                          (format nil "GET /ok on it: ~A ~A" status (or code body))))))
             (http-server-protocol:stop server)))
         (http-server-protocol/tests/raw:check-bound-address #'serve)))
+
+;;; #93: STOP right after START must not leave OpenSSL in a bad state (a
+;;; listener interrupted inside SSL_CTX_new); the next server still answers.
+
+(deftest h2-stop-right-after-start
+  (flet ((serve ()
+           (http-server-protocol:serve
+            #'http-server-protocol/tests/raw:contract-app
+            :host "127.0.0.1" :port 0
+            :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+            :log (make-broadcast-stream)
+            :backend (make-http2-server-backend))))
+    (loop repeat 30 do (http-server-protocol:stop (serve)))
+    (let ((server (serve)))
+      (unwind-protect
+           (multiple-value-bind (status body code)
+               (%fetch (http-server-protocol:server-port server) "/ok" :timeout 10)
+             (ok (and (eq :ok status) (eql 200 code))
+                 (format nil "GET /ok after 30 start/stop: ~A ~A" status (or code body))))
+        (http-server-protocol:stop server)))))
