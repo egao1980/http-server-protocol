@@ -510,7 +510,12 @@ else UTF-8."
       (return-from %normal-response
         (%streaming-writer (hunchentoot:send-headers))))
     (etypecase body
-      (null)
+      (null
+       ;; No content (#81).  A status without a body sends its head here:
+       ;; DISPATCH-REQUEST's "" would be a body, which Hunchentoot warns
+       ;; about.  Other statuses keep that "" (Content-Length: 0).
+       (when (or (<= 100 status 199) (= status 204) (= status 304))
+         (hunchentoot:send-headers)))
       (pathname
        (hunchentoot:handle-static-file body (getf headers :content-type)))
       (list
