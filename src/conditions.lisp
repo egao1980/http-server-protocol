@@ -1,7 +1,9 @@
 (in-package #:http-server-protocol)
 
 (define-condition http-server-error (error)
-  ((message :initarg :message :reader http-server-error-message :initform nil))
+  ((message :initarg :message :reader http-server-error-message :initform nil)
+   (cause :initarg :cause :reader http-server-error-cause :initform nil
+          :documentation "The condition this one was signalled for, or NIL."))
   ;; From slots only: ~A of the condition itself would run this report again
   ;; (#82).
   (:report (lambda (c s)
@@ -39,8 +41,11 @@
              (format s "~A matches with a trailing slash: ~A" (route-error-path c)
                      (route-redirect-location c)))))
 
-(define-condition route-bad-path (routing-error)
-  ((cause :initarg :cause :initform nil :reader route-error-cause)))
+(define-condition route-bad-path (routing-error) ()
+  (:report (lambda (c s)
+             (format s "Bad request path ~@[~A ~]~A: ~:[it does not start with /~;~:*~A~]"
+                     (route-error-method c) (route-error-path c)
+                     (http-server-error-cause c)))))
 
 (define-condition route-conflict (http-server-error)
   ((router :initarg :router :initform nil :reader route-conflict-router)
@@ -67,11 +72,10 @@
              (format s "No route named ~S" (url-build-error-name c)))))
 
 (define-condition bad-query-string (routing-error)
-  ((query :initarg :query :initform nil :reader bad-query-string-query)
-   (cause :initarg :cause :initform nil :reader route-error-cause))
+  ((query :initarg :query :initform nil :reader bad-query-string-query))
   (:report (lambda (c s)
              (format s "Bad query string ~S~@[: ~A~]" (bad-query-string-query c)
-                     (route-error-cause c))))
+                     (http-server-error-cause c))))
   (:documentation "QUERY-PARAMS: a bad percent escape or bad UTF-8.
 The router app answers 400."))
 
@@ -100,11 +104,10 @@ REQUEST-BODY-ERROR-RESPONSE turns one into a Clack response."))
                      (request-body-received c) (request-body-length c)))))
 
 (define-condition request-body-decode-error (request-body-error)
-  ((charset :initarg :charset :initform nil :reader request-body-charset)
-   (cause :initarg :cause :initform nil :reader request-body-cause))
+  ((charset :initarg :charset :initform nil :reader request-body-charset))
   (:report (lambda (c s)
              (format s "Request body is not valid ~A~@[: ~A~]"
-                     (request-body-charset c) (request-body-cause c)))))
+                     (request-body-charset c) (http-server-error-cause c)))))
 
 (define-condition request-body-unknown-charset (request-body-decode-error) ()
   (:default-initargs :status 415)

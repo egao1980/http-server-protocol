@@ -117,10 +117,13 @@ while other threads compile routes is not safe (#89)."
   (check-type converter route-converter)
   (setf (gethash (converter-name converter) *route-converters*) converter))
 
-(defun find-route-converter (name &optional (errorp t))
+(defun find-route-converter (name &key (errorp t) template)
+  "The converter registered as NAME.  None: ROUTE-TEMPLATE-ERROR (for
+TEMPLATE, when given) if ERRORP, else NIL."
   (or (gethash name *route-converters*)
       (and errorp
            (error 'route-template-error
+                  :template template
                   :message (format nil "unknown route converter ~S" name)))))
 
 (dolist (class '(string-converter int-converter float-converter
@@ -177,11 +180,7 @@ while other threads compile routes is not safe (#89)."
                            :name name
                            :key (intern (string-upcase name) :keyword)
                            :converter
-                           (or (find-route-converter conv nil)
-                               (error 'route-template-error
-                                      :template template
-                                      :message (format nil "unknown route converter ~S"
-                                                       conv))))))
+                           (find-route-converter conv :template template))))
          ((or (find #\{ seg) (find #\} seg))
           (error 'route-template-error
                  :template template
@@ -415,14 +414,12 @@ way to it needs a verified client certificate."))
 METHOD: only for the ROUTE-BAD-PATH report."
   (let ((path (if (zerop (length path)) "/" path)))
     (unless (char= (char path 0) #\/)
-      (error 'route-bad-path :path path :method method
-                             :message "a path starts with /"))
+      (error 'route-bad-path :path path :method method))
     (let ((raw (%split (subseq path 1) #\/)))
       (if decode
           (handler-case (mapcar #'encoding-protocol:percent-decode raw)
             (encoding-protocol:encoding-error (c)
-              (error 'route-bad-path :path path :method method :cause c
-                                     :message (format nil "~A" c))))
+              (error 'route-bad-path :path path :method method :cause c)))
           raw))))
 
 (defun %method-ok-p (method methods)

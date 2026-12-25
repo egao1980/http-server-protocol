@@ -6,6 +6,7 @@
            #:http-server-bind-error
            #:http-server-start-error
            #:http-server-error-message
+           #:http-server-error-cause
            #:*http-server-backend*
            #:http-server
            #:http-server-backend
@@ -31,7 +32,6 @@
            #:route-not-defined
            #:route-error-path
            #:route-error-method
-           #:route-error-cause
            #:route-allowed-methods
            #:route-redirect-location
            #:route-conflict-router
@@ -114,7 +114,6 @@
            #:request-body-decode-error
            #:request-body-unknown-charset
            #:request-body-charset
-           #:request-body-cause
            #:match-client-cert
            #:request-media-type-p
            #:request-body-unsupported-media-type

@@ -153,7 +153,7 @@ Read it with the protocol's reader, once:
 |---|---|---|
 | `request-body-too-large` (`request-body-limit`, `request-body-length`) | 413 | over `:max-bytes` |
 | `request-body-incomplete` (`request-body-length`, `request-body-received`) | 400 | stream ends before `:content-length` |
-| `request-body-decode-error` (`request-body-charset`, `request-body-cause`) | 400 | not valid in its charset; restart `use-value` |
+| `request-body-decode-error` (`request-body-charset`, `http-server-error-cause`) | 400 | not valid in its charset; restart `use-value` |
 | `request-body-unknown-charset` (a decode error) | 415 | charset encoding-protocol does not know |
 
 `request-body-error-status` gives the status; `request-body-error-response` a plain-text Clack response.

@@ -110,7 +110,7 @@
       (ok (typep c 'srv:request-body-decode-error))
       (ok (eql (srv:request-body-error-status c) 400))
       (ok (eq (srv:request-body-charset c) :utf-8))
-      (ok (typep (srv:request-body-cause c) 'encoding-protocol:encoding-error)))
+      (ok (typep (srv:http-server-error-cause c) 'encoding-protocol:encoding-error)))
     (ok (equal (handler-bind ((srv:request-body-decode-error
                                 (lambda (c) (use-value "fallback" c))))
                  (srv:request-body-text (%body-env (%body-in (%body-octets #xFF)))))
@@ -145,3 +145,31 @@
     (ok (equal (getf (second response) :content-type) "text/plain; charset=utf-8"))
     (ok (stringp (first (third response))))
     (ok (search "4" (first (third response))) "says the limit")))
+
+;;; #90: reports come from the slots; the message slot stays empty.
+
+(deftest body-condition-reports
+  (flet ((report (condition) (princ-to-string condition))
+         (caught (thunk)
+           (handler-case (funcall thunk) (srv:request-body-error (c) c))))
+    (let ((c (caught (lambda ()
+                       (srv:request-body-octets (%body-env (%body-octets "12345"))
+                                                :max-bytes 2)))))
+      (ok (equal "Request body over 2 octets (5 declared)" (report c)))
+      (ng (srv:http-server-error-message c)))
+    (let ((c (caught (lambda ()
+                       (srv:request-body-octets
+                        (%body-env (%body-in (%body-octets "ab")) :content-length 5))))))
+      (ok (equal "Request body ended after 2 of 5 octets" (report c)))
+      (ng (srv:http-server-error-message c)))
+    (let ((c (caught (lambda ()
+                       (srv:request-body-text (%body-env (%body-in (%body-octets #xFF))))))))
+      (ok (eql 0 (search "Request body is not valid UTF-8: " (report c))) (report c))
+      (ng (srv:http-server-error-message c)))
+    (let ((c (caught (lambda ()
+                       (srv:request-body-text
+                        (%body-env (%body-in (%body-octets "x"))
+                                   :content-type "text/plain; charset=no-such-charset-x"))))))
+      (ok (equal "Unknown request charset NO-SUCH-CHARSET-X" (report c)))
+      (ok (srv:http-server-error-cause c))
+      (ng (srv:http-server-error-message c)))))
