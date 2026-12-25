@@ -12,8 +12,6 @@
 
 (define-condition http-server-bind-error (http-server-error) ())
 (define-condition http-server-start-error (http-server-error) ())
-(define-condition http-server-not-running (http-server-error) ())
-
 ;;; Routing (router.lisp)
 
 (define-condition routing-error (http-server-error)

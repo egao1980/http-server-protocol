@@ -5,7 +5,6 @@
   (:export #:http-server-error
            #:http-server-bind-error
            #:http-server-start-error
-           #:http-server-not-running
            #:http-server-error-message
            #:*http-server-backend*
            #:http-server
