@@ -117,7 +117,11 @@ HUNCHENTOOT-BACKEND)."
 ;;; Here: before the head → 500; after the head → log once, close the
 ;;; connection with no last chunk.  An empty body stays empty.
 
-(defclass stack-acceptor-mixin () ()
+(defclass stack-acceptor-mixin ()
+  ((connections :initform nil :accessor %connections
+                :documentation "The %CONNECTION of each open client connection.")
+   (connections-lock :initform (stack-concurrency:make-lock)
+                     :reader %connections-lock))
   (:default-initargs :request-class 'stack-request)
   (:documentation "Clack acceptor with http-server-protocol error rules."))
 
@@ -362,13 +366,59 @@ close frees what is left."
       (%close-tls tls))
     tls))
 
+;;; Idle keep-alive connections on stop (#80).  A worker waits for the
+;;; next request until the read timeout or the client closes: STOP alone
+;;; left it running.  Each connection is listed on its acceptor; STOP
+;;; shuts down the socket of every one not inside a request, so its worker
+;;; reads EOF and ends.  A busy one ends after its request, when
+;;; Hunchentoot's loop sees SHUTDOWN-P.
+
+(defstruct (%connection (:constructor %make-connection (socket)))
+  socket (busy nil))
+
+(defvar *%connection* nil "This worker's %CONNECTION.")
+
+(defun %shutdown-connection (connection)
+  "Shut down CONNECTION's socket both ways.  The peer may be gone already
+(ENOTCONN), which usocket does not map to its own condition types."
+  (handler-case (usocket:socket-shutdown (%connection-socket connection) :io)
+    (error () nil)))
+
+(defun %shutdown-idle-connections (acceptor)
+  (stack-concurrency:with-lock ((%connections-lock acceptor))
+    (dolist (connection (%connections acceptor))
+      (unless (%connection-busy connection)
+        (%shutdown-connection connection)))))
+
+(defmethod hunchentoot:stop :after ((acceptor stack-acceptor-mixin) &key soft)
+  (declare (ignore soft))
+  (%shutdown-idle-connections acceptor))
+
+(defmethod hunchentoot:process-request :around ((request stack-request))
+  (let ((connection *%connection*))
+    (if connection
+        (progn
+          (setf (%connection-busy connection) t)
+          (unwind-protect (call-next-method)
+            (setf (%connection-busy connection) nil)))
+        (call-next-method))))
+
 (defmethod hunchentoot:process-connection :around
-    ((acceptor stack-acceptor-mixin) socket)
-  (declare (ignore socket))
+  ((acceptor stack-acceptor-mixin) socket)
   (let ((*%exchange* nil)
-        (*%peer* nil))
-    (catch '%abort-connection
-      (call-next-method))))
+        (*%peer* nil)
+        (*%connection* (%make-connection socket)))
+    (stack-concurrency:with-lock ((%connections-lock acceptor))
+      (push *%connection* (%connections acceptor))
+      ;; accepted just before STOP: no request will be served
+      (when (hunchentoot::acceptor-shutdown-p acceptor)
+        (%shutdown-connection *%connection*)))
+    (unwind-protect
+         (catch '%abort-connection
+           (call-next-method))
+      (stack-concurrency:with-lock ((%connections-lock acceptor))
+        (setf (%connections acceptor)
+              (delete *%connection* (%connections acceptor)))))))
 
 ;;; Request framing (#57, RFC 9112 6.3).  Hunchentoot 1.3.1 serves a
 ;;; request with both Content-Length and Transfer-Encoding (chunked wins:

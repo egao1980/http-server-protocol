@@ -14,7 +14,7 @@
                "chunga"
                "flexi-streams"
                "usocket"
-               "bordeaux-threads")
+               (:version "concurrency-protocol" "0.1.0"))
   :serial t
   :pathname "src/backend-hunchentoot"
   :components ((:file "package")

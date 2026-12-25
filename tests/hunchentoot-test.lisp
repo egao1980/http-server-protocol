@@ -84,6 +84,37 @@
         (srv:stop s)))
     (ok (not (search "Wake-for-shutdown" (get-output-stream-string log))))))
 
+;;; #80: STOP ends the workers of idle keep-alive connections.
+
+(defun %live-workers (before)
+  (remove-if-not (lambda (th)
+                   (and (not (member th before))
+                        (stack-concurrency:thread-alive-p th)
+                        (search "hunchentoot-worker" (stack-concurrency:thread-name th))))
+                 (stack-concurrency:all-threads)))
+
+(deftest stop-ends-idle-keep-alive-workers
+  (let* ((before (stack-concurrency:all-threads))
+         (s (srv:serve #'contract-app :host "127.0.0.1" :port 0))
+         (sock (usocket:socket-connect "127.0.0.1" (srv:server-port s)
+                                       :element-type '(unsigned-byte 8))))
+    (unwind-protect
+         (let ((stream (usocket:socket-stream sock)))
+           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
+                                (get-request "/ok"))
+                           stream)
+           (finish-output stream)
+           (sleep 0.3)
+           (let ((workers (%live-workers before)))
+             (ok workers "a worker holds the idle connection")
+             (srv:stop s)
+             (ok (loop repeat 100
+                       thereis (notany #'stack-concurrency:thread-alive-p workers)
+                       do (sleep 0.02))
+                 "no worker outlives STOP")))
+      (srv:stop s)
+      (usocket:socket-close sock))))
+
 (deftest serve-log-option
   ;; #25: one :log stream per server, the same key on every backend.
   (let ((log (make-string-output-stream)))
