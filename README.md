@@ -8,6 +8,7 @@ CLOS HTTP **server** lifecycle for [cl-stack](https://github.com/egao1980/cl-sta
 | `http-server-backend-hunchentoot` | **Default** — Windows + Unix |
 | `http-server-backend-woo` | Unix / libev (call `use-woo-backend`) |
 | `http-server-backend-http2` | HTTP/2 + TLS via zellerin `http2` (this repo; requires `:ssl-cert` / `:ssl-key`). **0.2.0** advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL` and dispatches RFC 8441 Extended CONNECT on `END_HEADERS` (stream stays open after 200). |
+| `http-server-backend-async` | First-party HTTP/1.1 (+ TLS) on io-socket, event-backend-libuv and the http-protocol codec: `(serve app :backend (make-async-backend))` (0.1.0, #49) |
 
 Brief: [`cl-stack/docs/capabilities/http-server.md`](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/http-server.md).
 
@@ -198,6 +199,7 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-backend-async` 0.1.0: new first-party HTTP/1.1 backend, `make-async-backend (&key ssl-client-ca ssl-client-verify max-workers read-timeout)` (defaults 100 workers, 20 s). One task per connection on event-backend-libuv, keep-alive, pipelining, chunked streaming, TLS through cl-stack-ssl; over `max-workers` new connections wait in the listen backlog. Needs http-protocol 0.12.0. Not yet: `:remote-addr` / `:remote-port` (NIL, egao1980/io-protocol#82), decoded `:path-info` (#98), mutual TLS test and default-backend decision (#99). Hunchentoot stays the default (#49).
 - `http-server-protocol` 0.10.0: `request-media-type-p`; `:require-type` on `request-body-octets` / `request-body-text` signals `request-body-unsupported-media-type` (415, restart `continue`) before the body is read (#64).
 - `http-server-backend-http2` 0.9.0: http2 is a declared dependency (`http2/server/threaded` 2.2.3) and the backend uses its exported symbols only: no `find-symbol`, `eval` or load at run time (#50, #87). The TLS context outlives the connection threads: a connection accepted as STOP ran faulted in `SSL_new` (#92). An `:authority` with an empty port (`host:`) is port 443, not a 500 (#83).
 - `http-server-backend-hunchentoot` 0.6.5: a NIL body on 204 / 304 sends the head only, with no warning (#81); STOP ends idle keep-alive workers (#80); locks through concurrency-protocol.

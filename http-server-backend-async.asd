@@ -6,7 +6,7 @@
   ;; Contract (#49): see the README section "Async backend (#49, contract)".
   ;; The HTTP/1.1 wire codec comes from http-protocol (http-protocol#108).
   :depends-on ((:version "http-server-protocol" "0.9.0")
-               "http-protocol"
+               (:version "http-protocol" "0.12.0")
                "io-socket"
                "cl-stack-ssl"
                "event-protocol"
@@ -15,6 +15,9 @@
   :serial t
   :pathname "src/backend-async"
   :components ((:file "package")
+               (:file "response")
+               (:file "request")
+               (:file "connection")
                (:file "backend"))
   :in-order-to ((test-op (test-op "http-server-backend-async/tests"))))
 
