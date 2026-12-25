@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         # inputs.systems (a JSON array) picks some; empty = all.
-        system: ${{ fromJSON(inputs.systems || '["http-server-protocol","http-server-backend-hunchentoot","http-server-backend-woo","http-server-backend-http2"]') }}
+        system: ${{ fromJSON(inputs.systems || '["http-server-protocol","http-server-backend-hunchentoot","http-server-backend-woo","http-server-backend-http2","http-server-backend-async"]') }}
     uses: egao1980/cl-repository/.github/workflows/publish-source.yml@main
     with:
       system: ${{ matrix.system }}
