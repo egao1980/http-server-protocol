@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-http2"
-  :version "0.8.2"
+  :version "0.9.0"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -7,8 +7,12 @@
                (:version "http-server-protocol" "0.8.0")
                ;; first: the stack's OpenSSL for http2's cl+ssl; peer certificates
                (:version "cl-stack-ssl" "3.5.9.10")
-               "usocket" "trivial-garbage")
-  :properties (:cl-repo (:ci (:with ("http2"))))
+               ;; 2.2.1 exports GET-SETTINGS, VANILLA-SERVER-CONNECTION and the
+               ;; error codes (#50, #87)
+               (:version "http2/server/threaded" "2.2.1")
+               (:version "encoding-protocol" "0.3.0")
+               "flexi-streams" "usocket" "trivial-garbage")
+  :properties (:cl-repo (:ci (:with ("mgl-pax" "dref" "autoload"))))
   :serial t
   :pathname "src"
   :components ((:file "http2-package")
@@ -16,7 +20,7 @@
   :in-order-to ((test-op (test-op "http-server-backend-http2/tests"))))
 
 (defsystem "http-server-backend-http2/tests"
-  :depends-on ("http-server-backend-http2" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2") "usocket" "concurrency-protocol")
+  :depends-on ("http-server-backend-http2" "http2/client" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2") "usocket" "concurrency-protocol")
   :pathname "tests"
   :serial t
   :components ((:file "raw-client")

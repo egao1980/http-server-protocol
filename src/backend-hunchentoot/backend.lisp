@@ -29,7 +29,8 @@
     ("CLACK.HANDLER.HUNCHENTOOT" "CLACK-SSL-ACCEPTOR" :class)
     ("CLACK.HANDLER.HUNCHENTOOT" "ACCEPTOR-APP" :function)
     ("CLACK.HANDLER.HUNCHENTOOT" "ACCEPTOR-DEBUG" :function)
-    ("CLACK.HANDLER.HUNCHENTOOT" "ACCEPTOR-HANDLE-REQUEST" :function))
+    ("CLACK.HANDLER.HUNCHENTOOT" "ACCEPTOR-HANDLE-REQUEST" :function)
+    ("CLACK.HANDLER.HUNCHENTOOT" "INITIALIZE" :function))
   "(package name kind) of each Hunchentoot / Clack internal this backend uses.")
 
 (defun %missing-internals ()
@@ -648,13 +649,12 @@ server_address: port 0 and a host name are resolved now."
   (declare (ignore background))
   (when (server-running-p server)
     (return-from start server))
-  (let* ((init (find-symbol "INITIALIZE" :clack.handler.hunchentoot))
-         (ssl (and (%ssl-cert server) (%ssl-key server)))
+  (let* ((ssl (and (%ssl-cert server) (%ssl-key server)))
          (class (%clack-acceptor-class :ssl ssl)))
     (unless class
       (error 'http-server-start-error
              :message "Hunchentoot was built without SSL (:hunchentoot-no-ssl)"))
-    (when init (funcall init))
+    (clack.handler.hunchentoot::initialize)
     (let ((acceptor
             (apply #'make-instance class
                    :app (server-app server)

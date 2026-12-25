@@ -40,45 +40,31 @@
                (env-connect-protocol (list :protocol "websocket"))))))
 
 (deftest enable-connect-protocol-in-settings
-  (if (not (http2-server-available-p))
-      (skip "http2/server/threaded not loadable")
-      (progn
-        (ensure-http2-connect-classes)
-        (let* ((get-settings (find-symbol "GET-SETTINGS" :http2/core))
-               (conn (ignore-errors
-                       (make-instance 'http2-connect-connection
-                                      :app (lambda (env)
-                                             (declare (ignore env))
-                                             '(200 nil nil)))))
-               (settings (and conn get-settings
-                              (ignore-errors (funcall get-settings conn)))))
-          (if (null settings)
-              (skip "could not instantiate http2-connect-connection")
-              (ok (eql 1 (cdr (assoc :enable-connect-protocol settings)))))))))
+  (let ((conn (make-instance 'http2-connect-connection
+                             :app (lambda (env)
+                                    (declare (ignore env))
+                                    '(200 nil nil)))))
+    (ok (eql 1 (cdr (assoc :enable-connect-protocol (http2/core:get-settings conn)))))))
 
 (deftest stream-request-headers
-  (if (http2-server-available-p)
-      (progn
-        (ensure-http2-connect-classes)
-        (let* ((conn (make-instance 'http2-connect-connection :app #'identity))
-               (stream (make-instance 'http2-connect-stream :connection conn))
-               (headers (http2-stream-request-headers stream)))
-          (flet ((add (name value)
-                   (uiop:symbol-call :http2/core :add-header conn stream name value)))
-            (add :protocol "websocket")
-            (ok (equal "websocket" (http2-stream-protocol stream)))
-            (add ":protocol" "websocket")
-            (ok (equal "websocket" (http2-stream-protocol stream)))
-            (ok (equal "websocket" (gethash "protocol" headers)))
-            (ok (null (http2-stream-request-header-list stream)))
-            (add "x-tag" "2")
-            (add "x-id" "a")
-            (add "x-tag" "1")
-            (ok (equal "1" (gethash "x-tag" headers)))
-            (let ((fields '(("x-tag" . "2") ("x-id" . "a") ("x-tag" . "1"))))
-              (ok (equal fields (http2-stream-request-header-list stream)))
-              (ok (equal fields (http2-stream-request-header-list stream)))))))
-      (skip "http2/server/threaded not loadable")))
+  (let* ((conn (make-instance 'http2-connect-connection :app #'identity))
+         (stream (make-instance 'http2-connect-stream :connection conn))
+         (headers (http2-stream-request-headers stream)))
+    (flet ((add (name value)
+             (http2/core:add-header conn stream name value)))
+      (add :protocol "websocket")
+      (ok (equal "websocket" (http2-stream-protocol stream)))
+      (add ":protocol" "websocket")
+      (ok (equal "websocket" (http2-stream-protocol stream)))
+      (ok (equal "websocket" (gethash "protocol" headers)))
+      (ok (null (http2-stream-request-header-list stream)))
+      (add "x-tag" "2")
+      (add "x-id" "a")
+      (add "x-tag" "1")
+      (ok (equal "1" (gethash "x-tag" headers)))
+      (let ((fields '(("x-tag" . "2") ("x-id" . "a") ("x-tag" . "1"))))
+        (ok (equal fields (http2-stream-request-header-list stream)))
+        (ok (equal fields (http2-stream-request-header-list stream)))))))
 
 ;;; Response-error contract over HTTP/2 (#19).  HTTP/2 has no "close the
 ;;; connection mid-body": the protocol equivalent is RST_STREAM.  Late
@@ -106,7 +92,7 @@
 :timeout when the client hangs."
   (let* ((result nil)
          (args (let ((a (copy-list client-args))) (remf a :timeout) a))
-         (client (find-symbol "RETRIEVE-URL" :http2/client))
+         (client #'http2/client:retrieve-url)
          (thread (stack-concurrency:make-thread
                   (lambda ()
                     (setf result
@@ -131,9 +117,8 @@
                (merge-pathnames (format nil "h2-test-~36R/" (random (expt 36 6)))
                                 (uiop:temporary-directory)))))
      (multiple-value-bind (cert key) (%make-cert dir)
-       (if (not (and cert (http2-server-available-p)
-                     (asdf:load-system "http2/client")))
-           (skip "openssl or http2 client/server not available")
+       (if (not cert)
+           (skip "openssl not available")
            (let* ((,port (http-server-protocol/tests/raw:free-port))
                   (*h2-log* (make-string-output-stream))
                   (server (http-server-protocol:serve
@@ -149,9 +134,8 @@
                                                :if-does-not-exist :ignore)))))))
 
 (defun %stream-reset-code (condition)
-  (let ((received (find-symbol "HTTP-STREAM-ERROR-RECEIVED" :http2/core))
-        (get-code (find-symbol "GET-CODE" :http2/core)))
-    (and received (typep condition received) (funcall get-code condition))))
+  (and (typep condition 'http2/core:http-stream-error-received)
+       (http2/core:get-code condition)))
 
 (deftest h2-ok-completes
   (%with-h2 (port)
@@ -308,28 +292,24 @@
             "server still answers")))))
 
 (deftest h2-tunnel-data-has-no-request-body-limit
-  (if (http2-server-available-p)
-      (progn
-        (ensure-http2-connect-classes)
-        (let* ((tunnel nil)
-               (server (make-instance 'http2-server :max-request-body-bytes 2))
-               (connection (make-instance 'http2-connect-connection
-                                          :server server
-                                          :network-stream (make-broadcast-stream)
-                                          :app (lambda (env)
-                                                 (setf tunnel (getf env :raw-body))
-                                                 (constantly nil))))
-               (stream (make-instance 'http2-connect-stream :connection connection
-                                                            :stream-id 1 :method "CONNECT"))
-               (data (%octets-of "abcd")))
-          (uiop:symbol-call :http2/core :add-header connection stream :protocol "websocket")
-          (uiop:symbol-call :http2/core :process-end-headers connection stream)
-          (ok (eq stream tunnel) "dispatched at the end of headers")
-          (uiop:symbol-call :http2/core :apply-data-frame stream data 0 2)
-          (uiop:symbol-call :http2/core :apply-data-frame stream data 2 4)
-          (ok (equalp data (uiop:symbol-call :http2/core :get-body stream))
-              "both DATA frames reach the tunnel")))
-      (skip "http2/server/threaded not loadable")))
+  (let* ((tunnel nil)
+         (server (make-instance 'http2-server :max-request-body-bytes 2))
+         (connection (make-instance 'http2-connect-connection
+                                    :server server
+                                    :network-stream (make-broadcast-stream)
+                                    :app (lambda (env)
+                                           (setf tunnel (getf env :raw-body))
+                                           (constantly nil))))
+         (stream (make-instance 'http2-connect-stream :connection connection
+                                                      :stream-id 1 :method "CONNECT"))
+         (data (%octets-of "abcd")))
+    (http2/core:add-header connection stream :protocol "websocket")
+    (http2/core:process-end-headers connection stream)
+    (ok (eq stream tunnel) "dispatched at the end of headers")
+    (http2/core:apply-data-frame stream data 0 2)
+    (http2/core:apply-data-frame stream data 2 4)
+    (ok (equalp data (http2/core:get-body stream))
+        "both DATA frames reach the tunnel")))
 
 ;;; #59: the :method pseudo-header is not interned; unknown methods get 501.
 
@@ -398,8 +378,8 @@ on its default signature algorithms).  NIL for any other curl."
     (http-server-protocol:router-app r)))
 
 (deftest h2-mutual-tls-per-route
-  (if (not (and (http2-server-available-p) (nth-value 1 (%curl 1 "/"))))
-      (skip "http2 server or curl not available")
+  (if (not (nth-value 1 (%curl 1 "/")))
+      (skip "curl not available")
       (let* ((port (http-server-protocol/tests/raw:free-port))
              (server (http-server-protocol:serve
                       (%mtls-app) :host "127.0.0.1" :port port
@@ -429,9 +409,7 @@ on its default signature algorithms).  NIL for any other curl."
 ;;; #75: port 0 lets the OS choose; SERVER-PORT is the bound port.
 
 (deftest h2-port-0-reports-the-bound-port
-  (if (not (and (http2-server-available-p) (asdf:load-system "http2/client")))
-      (skip "http2 client/server not available")
-      (flet ((serve (host)
+  (flet ((serve (host)
                (http-server-protocol:serve
                 #'http-server-protocol/tests/raw:contract-app
                 :host host :port 0
@@ -446,4 +424,4 @@ on its default signature algorithms).  NIL for any other curl."
                      (ok (and (eq :ok status) (eql 200 code))
                          (format nil "GET /ok on it: ~A ~A" status (or code body))))))
             (http-server-protocol:stop server)))
-        (http-server-protocol/tests/raw:check-bound-address #'serve))))
+        (http-server-protocol/tests/raw:check-bound-address #'serve)))
