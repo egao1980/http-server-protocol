@@ -118,6 +118,10 @@
            #:request-body-unknown-charset
            #:request-body-charset
            #:request-body-cause
-           #:match-client-cert))
+           #:match-client-cert
+           #:request-media-type-p
+           #:request-body-unsupported-media-type
+           #:request-body-expected-media-type
+           #:request-body-content-type))
 
 (in-package #:http-server-protocol)

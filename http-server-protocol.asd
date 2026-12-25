@@ -35,6 +35,7 @@
                (:file "protocol-test")
                (:file "router-test")
                (:file "body-test")
+               (:file "media-type-test")
                (:file "werkzeug-parity-test")
                (:file "hunchentoot-test")
                (:file "hunchentoot-mtls-test"))
