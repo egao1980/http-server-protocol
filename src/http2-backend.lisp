@@ -103,12 +103,16 @@ HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
         (values p nil))))
 
 (defun %split-authority (authority)
+  "Host and port of an :authority value. An empty or missing port is 443
+(RFC 3986 3.2.3: port = *DIGIT, #83)."
   (let* ((a (or authority ""))
-         (colon (position #\: a :from-end t)))
-    (if (and colon (plusp colon)
-             (every #'digit-char-p (subseq a (1+ colon))))
-        (values (subseq a 0 colon) (parse-integer (subseq a (1+ colon))))
-        (values a 443))))
+         (colon (position #\: a :from-end t))
+         (port (and colon (plusp colon) (subseq a (1+ colon)))))
+    (cond ((and port (string= port ""))
+           (values (subseq a 0 colon) 443))
+          ((and port (every #'digit-char-p port))
+           (values (subseq a 0 colon) (parse-integer port)))
+          (t (values a 443)))))
 
 (defun ensure-http2-connect-classes ()
   "True.  The CONNECT-aware classes are defined when this system loads (#50)."
