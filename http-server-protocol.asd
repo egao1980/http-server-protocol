@@ -1,9 +1,9 @@
 (defsystem "http-server-protocol"
-  :version "0.9.0"
+  :version "0.9.1"
   :description "CLOS HTTP server protocol for cl-stack (Clack app contract, named routes)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("bordeaux-threads" (:version "encoding-protocol" "0.3.0")
+  :depends-on ((:version "encoding-protocol" "0.3.0")
                (:version "mime-protocol" "0.4.0"))
   :properties
   (:cl-repo
@@ -26,7 +26,7 @@
                "hunchentoot"
                "concurrency-protocol"
                "usocket"
-               "cl-stack-ssl"
+               (:version "cl-stack-ssl" "3.5.9.16")
                "flexi-streams")
   :pathname "tests"
   :serial t

@@ -171,6 +171,10 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 
 ## Changes
 
+- `http-server-backend-http2` 0.9.0: http2 is a declared dependency (`http2/server/threaded` 2.2.3) and the backend uses its exported symbols only: no `find-symbol`, `eval` or load at run time (#50, #87). The TLS context outlives the connection threads: a connection accepted as STOP ran faulted in `SSL_new` (#92). An `:authority` with an empty port (`host:`) is port 443, not a 500 (#83).
+- `http-server-backend-hunchentoot` 0.6.5: a NIL body on 204 / 304 sends the head only, with no warning (#81); STOP ends idle keep-alive workers (#80); locks through concurrency-protocol.
+- `http-server-backend-woo` 0.6.5: calls `clack.handler.woo:run` directly (#50).
+- `http-server-protocol` 0.9.1: every exported condition prints with no initargs; the root report printed itself (#82). The unused bordeaux-threads dependency is gone (#89).
 - `http-server-backend-woo` 0.6.4: `server-host` and `server-port` return the address and port the OS bound, as the other backends do (#75).
 - `http-server-backend-hunchentoot` 0.6.4: a response that fails after its head closes the connection with no last chunk on Hunchentoot 1.3.1.1 too, which ended the chunked body as if complete (#76).
 - `http-server-backend-hunchentoot` 0.6.4, `http-server-backend-http2` 0.8.2: `server-host` and `server-port` return the address and port the OS bound; with `:port 0`, `server-port` stayed 0 (#75).

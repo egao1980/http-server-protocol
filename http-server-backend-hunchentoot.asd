@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-hunchentoot"
-  :version "0.6.4"
+  :version "0.6.5"
   :description "http-server-protocol backend — Hunchentoot via Clack handler"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -14,7 +14,7 @@
                "chunga"
                "flexi-streams"
                "usocket"
-               "bordeaux-threads")
+               (:version "concurrency-protocol" "0.1.0"))
   :serial t
   :pathname "src/backend-hunchentoot"
   :components ((:file "package")

@@ -219,14 +219,13 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
 
 (defun %run-loop (server fd)
   "Woo's loop in this thread until it ends.  Clears RUNNING-P on every exit."
-  (let ((run (find-symbol "RUN" :clack.handler.woo))
-        ;; Woo and the wrapper log through vom from this thread.
+  (let (;; Woo and the wrapper log through vom from this thread.
         (vom:*log-stream* (or (server-log server) vom:*log-stream*))
         (ctx (%client-context server)))
     (unwind-protect
          (catch '%stop
            (flet ((run-woo ()
-                    (apply run (%wrap-app (server-app server))
+                    (apply #'clack.handler.woo:run (%wrap-app (server-app server))
                            :address (server-host server) :port (server-port server)
                            :fd fd :debug nil
                            ;; Woo asserts a backlog of at most 128 (its default).
@@ -245,8 +244,6 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
 (defmethod start ((server woo-server) &key (background t))
   (when (server-running-p server)
     (return-from start server))
-  (unless (find-symbol "RUN" :clack.handler.woo)
-    (error 'http-server-start-error :message "clack.handler.woo:run not found"))
   (setf (%failure server) nil)
   (let ((fd (%listen server)))
     (mark-running server t)

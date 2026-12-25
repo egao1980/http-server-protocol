@@ -111,7 +111,9 @@
   "Converter name (string) → ROUTE-CONVERTER instance.")
 
 (defun register-route-converter (converter)
-  "Make CONVERTER usable as {name:<its name>} in templates. Returns it."
+  "Make CONVERTER usable as {name:<its name>} in templates. Returns it.
+Register converters at load time: the registry has no lock, so registering
+while other threads compile routes is not safe (#89)."
   (check-type converter route-converter)
   (setf (gethash (converter-name converter) *route-converters*) converter))
 

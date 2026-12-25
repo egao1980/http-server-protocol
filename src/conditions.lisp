@@ -2,9 +2,13 @@
 
 (define-condition http-server-error (error)
   ((message :initarg :message :reader http-server-error-message :initform nil))
+  ;; From slots only: ~A of the condition itself would run this report again
+  ;; (#82).
   (:report (lambda (c s)
-             (format s "http-server error: ~a"
-                     (or (http-server-error-message c) c)))))
+             (let ((message (http-server-error-message c)))
+               (if message
+                   (format s "http-server error: ~A" message)
+                   (format s "http-server error (~(~A~))" (type-of c)))))))
 
 (define-condition http-server-bind-error (http-server-error) ())
 (define-condition http-server-start-error (http-server-error) ())
@@ -25,14 +29,14 @@
              (format s "No route for ~A ~A" (route-error-method c) (route-error-path c)))))
 
 (define-condition route-method-not-allowed (routing-error)
-  ((allowed :initarg :allowed :reader route-allowed-methods
+  ((allowed :initarg :allowed :initform nil :reader route-allowed-methods
             :documentation "Sorted method keywords (GET adds HEAD), or T."))
   (:report (lambda (c s)
              (format s "~A not allowed for ~A; allowed: ~A" (route-error-method c)
                      (route-error-path c) (route-allowed-methods c)))))
 
 (define-condition route-redirect (routing-error)
-  ((location :initarg :location :reader route-redirect-location))
+  ((location :initarg :location :initform nil :reader route-redirect-location))
   (:report (lambda (c s)
              (format s "~A matches with a trailing slash: ~A" (route-error-path c)
                      (route-redirect-location c)))))
@@ -41,9 +45,9 @@
   ((cause :initarg :cause :initform nil :reader route-error-cause)))
 
 (define-condition route-conflict (http-server-error)
-  ((router :initarg :router :reader route-conflict-router)
-   (route :initarg :route :reader route-conflict-route)
-   (existing :initarg :existing :reader route-conflict-existing))
+  ((router :initarg :router :initform nil :reader route-conflict-router)
+   (route :initarg :route :initform nil :reader route-conflict-route)
+   (existing :initarg :existing :initform nil :reader route-conflict-existing))
   (:report (lambda (c s)
              (format s "~A conflicts with ~{~A~^, ~}" (route-conflict-route c)
                      (route-conflict-existing c)))))
@@ -55,7 +59,7 @@
                      (http-server-error-message c)))))
 
 (define-condition url-build-error (http-server-error)
-  ((name :initarg :name :reader url-build-error-name))
+  ((name :initarg :name :initform nil :reader url-build-error-name))
   (:report (lambda (c s)
              (format s "url-for ~S: ~A" (url-build-error-name c)
                      (http-server-error-message c)))))

@@ -51,3 +51,20 @@
     (ok (not (srv:running-p s)))
     (srv:stop s)
     (ok (not (srv:running-p s)))))
+
+(defun %exported-condition-classes ()
+  (let (classes)
+    (do-external-symbols (s :http-server-protocol)
+      (let ((class (find-class s nil)))
+        (when (and class (subtypep class 'condition))
+          (push s classes))))
+    (sort classes #'string< :key #'symbol-name)))
+
+(deftest exported-conditions-print-without-initargs
+  ;; #82: the root report printed the condition with ~A, i.e. itself.
+  (dolist (name (%exported-condition-classes))
+    (let ((text (handler-case (princ-to-string (make-condition name))
+                  (storage-condition () nil)
+                  (error () nil))))
+      (ok (and text (plusp (length text)))
+          (format nil "~(~A~) prints" name)))))
