@@ -351,6 +351,20 @@
   (namestring (asdf:system-relative-pathname "http-server-backend-http2"
                                              (format nil "tests/certs/~a" name))))
 
+(defvar *%curl-tls-args* :unknown
+  "Extra curl TLS arguments for this host's curl (#91).")
+
+(defun %curl-tls-args ()
+  "--tls-max 1.2 for a LibreSSL curl (macOS /usr/bin/curl): LibreSSL 3.3
+rejects the TLS 1.3 CertificateRequest that OpenSSL 3.6 sends (decode error
+on its default signature algorithms).  NIL for any other curl."
+  (when (eq *%curl-tls-args* :unknown)
+    (setf *%curl-tls-args*
+          (let ((version (uiop:run-program '("curl" "--version")
+                                           :output :string :ignore-error-status t)))
+            (and (search "LibreSSL" version) '("--tls-max" "1.2")))))
+  *%curl-tls-args*)
+
 (defun %curl (port path &rest args)
   "curl --http2 PATH → (values body status), or NIL when curl is missing."
   (handler-case
@@ -358,6 +372,7 @@
                   (append (list "curl" "-s" "--http2" "-m" "10"
                                 "--cacert" (%pki "ca.crt")
                                 "-w" (format nil "~%%{http_code}"))
+                          (%curl-tls-args)
                           args
                           (list (format nil "https://localhost:~D~A" port path)))
                   :output :string :ignore-error-status t)))
