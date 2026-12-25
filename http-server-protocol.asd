@@ -3,7 +3,7 @@
   :description "CLOS HTTP server protocol for cl-stack (Clack app contract, named routes)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("bordeaux-threads" (:version "encoding-protocol" "0.3.0")
+  :depends-on ((:version "encoding-protocol" "0.3.0")
                (:version "mime-protocol" "0.4.0"))
   :properties
   (:cl-repo
