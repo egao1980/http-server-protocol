@@ -1,5 +1,5 @@
 (defsystem "http-server-protocol"
-  :version "0.9.1"
+  :version "0.10.0"
   :description "CLOS HTTP server protocol for cl-stack (Clack app contract, named routes)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -35,6 +35,7 @@
                (:file "protocol-test")
                (:file "router-test")
                (:file "body-test")
+               (:file "media-type-test")
                (:file "werkzeug-parity-test")
                (:file "hunchentoot-test")
                (:file "hunchentoot-mtls-test"))

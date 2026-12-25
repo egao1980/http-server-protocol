@@ -112,3 +112,16 @@ REQUEST-BODY-ERROR-RESPONSE turns one into a Clack response."))
   (:default-initargs :status 415)
   (:report (lambda (c s)
              (format s "Unknown request charset ~A" (request-body-charset c)))))
+
+(define-condition request-body-unsupported-media-type (request-body-error)
+  ((expected :initarg :expected :initform nil
+             :reader request-body-expected-media-type
+             :documentation "The :REQUIRE-TYPE pattern.")
+   (content-type :initarg :content-type :initform nil
+                 :reader request-body-content-type
+                 :documentation "The request's raw :CONTENT-TYPE, or NIL."))
+  (:default-initargs :status 415)
+  (:report (lambda (c s)
+             (format s "Unsupported request media type~@[ ~A~] (expected ~A)"
+                     (request-body-content-type c)
+                     (request-body-expected-media-type c)))))

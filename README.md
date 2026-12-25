@@ -151,6 +151,22 @@ Read it with the protocol's reader, once:
 
 `request-body-error-status` gives the status; `request-body-error-response` a plain-text Clack response.
 
+### Media type check (#64)
+
+One check for transports that take one media type (JSON-RPC, MCP), in place of a copied `%json-content-type-p` in each:
+
+```lisp
+(handler-case (handle (srv:request-body-text env :require-type "application/json"))
+  (srv:request-body-error (c) (srv:request-body-error-response c)))   ; 415 when not JSON
+```
+
+Locked decisions:
+
+- `(request-media-type-p env pattern)` → true when ENV's `:content-type` parses with `mime-protocol:parse-media-type` and `(mime-protocol:media-type-match-p media-type pattern)` holds. So: case-insensitive type/subtype, request parameters ignored, parameters on PATTERN must match, `type/*` and `*/*` wildcards, no `+json` suffix matching. No, empty or unparsable `:content-type` → NIL, no condition. The body is not read.
+- `:require-type pattern` on `request-body-octets` and `request-body-text`. NIL (default) checks nothing. A mismatch signals before the body is read.
+- Condition `request-body-unsupported-media-type`, a `request-body-error` with status 415. Initargs `:expected` (the pattern) and `:content-type` (the request's raw `:content-type`, or NIL); readers `request-body-expected-media-type`, `request-body-content-type`. Its report names both and works with no `:content-type`.
+- Restart `continue` around the signal: read the body anyway.
+
 ## Mutual TLS
 
 `:ssl-client-ca` + `:ssl-client-verify` on `make-hunchentoot-backend`, `make-woo-backend` and `make-http2-server-backend` (#42):
@@ -171,6 +187,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 
 ## Changes
 
+- `http-server-protocol` 0.10.0: `request-media-type-p`; `:require-type` on `request-body-octets` / `request-body-text` signals `request-body-unsupported-media-type` (415, restart `continue`) before the body is read (#64).
 - `http-server-backend-http2` 0.9.0: http2 is a declared dependency (`http2/server/threaded` 2.2.3) and the backend uses its exported symbols only: no `find-symbol`, `eval` or load at run time (#50, #87). The TLS context outlives the connection threads: a connection accepted as STOP ran faulted in `SSL_new` (#92). An `:authority` with an empty port (`host:`) is port 443, not a 500 (#83).
 - `http-server-backend-hunchentoot` 0.6.5: a NIL body on 204 / 304 sends the head only, with no warning (#81); STOP ends idle keep-alive workers (#80); locks through concurrency-protocol.
 - `http-server-backend-woo` 0.6.5: calls `clack.handler.woo:run` directly (#50).

@@ -59,6 +59,37 @@ NIL: no limit.")
   (let ((length (getf env :content-length)))
     (and (typep length '(integer 0)) length)))
 
+;;; Media type check (#64)
+
+(defun %request-media-type (env)
+  "ENV's :CONTENT-TYPE as a mime-protocol MEDIA-TYPE; NIL when absent, empty,
+not a string or unparsable."
+  (let ((content-type (getf env :content-type)))
+    (when (and (stringp content-type) (plusp (length content-type)))
+      (handler-case (mime-protocol:parse-media-type content-type)
+        (mime-protocol:mime-parse-error () nil)))))
+
+(defun request-media-type-p (env pattern)
+  "True when ENV's :CONTENT-TYPE parses and matches PATTERN, a media type
+pattern (MIME-PROTOCOL:MEDIA-TYPE-MATCH-P): type/subtype case-insensitive,
+request parameters ignored, PATTERN's parameters must match, type/* and */*
+wildcards, no +json suffix matching. NIL when :CONTENT-TYPE is absent, empty
+or unparsable. When :CONTENT-TYPE parses, an unparsable PATTERN signals
+MIME-PROTOCOL:MIME-PARSE-ERROR. Does not read the body."
+  (let ((media-type (%request-media-type env)))
+    (and media-type (mime-protocol:media-type-match-p media-type pattern) t)))
+
+(defun %require-media-type (env pattern)
+  "Signal REQUEST-BODY-UNSUPPORTED-MEDIA-TYPE unless PATTERN is NIL or ENV's
+:CONTENT-TYPE matches it; CONTINUE returns and the caller reads on."
+  (unless (or (null pattern) (request-media-type-p env pattern))
+    (restart-case
+        (error 'request-body-unsupported-media-type
+               :expected pattern :content-type (getf env :content-type))
+      (continue ()
+        :report "Read the request body anyway."
+        nil))))
+
 (defun %raw-body-value (env max-bytes)
   "The body of ENV as read from :RAW-BODY: octets, or a string when the
 raw body is a string or a character stream (test envs)."
@@ -81,7 +112,8 @@ raw body is a string or a character stream (test envs)."
           (%read-known-length raw length))
          (t (%read-to-end raw max-bytes '(unsigned-byte 8))))))))
 
-(defun request-body-octets (env &key (max-bytes *max-request-body-bytes*))
+(defun request-body-octets (env &key (max-bytes *max-request-body-bytes*)
+                                  require-type)
   "The request body of Clack ENV as a simple octet vector.
 Reads :CONTENT-LENGTH octets of :RAW-BODY when the length is known, else up
 to the end of the stream (chunked). NIL :RAW-BODY → empty vector. A string or
@@ -89,8 +121,12 @@ octet vector :RAW-BODY (test envs) is taken as is (a string as UTF-8).
 MAX-BYTES (default *MAX-REQUEST-BODY-BYTES*, NIL = no limit): a known length
 past it signals REQUEST-BODY-TOO-LARGE before reading; otherwise reading
 stops at MAX-BYTES + 1 octets and signals it. A body shorter than
-:CONTENT-LENGTH signals REQUEST-BODY-INCOMPLETE. Read the body once: the
-stream is consumed."
+:CONTENT-LENGTH signals REQUEST-BODY-INCOMPLETE. REQUIRE-TYPE (a media type
+pattern, NIL = no check): a :CONTENT-TYPE that does not match it
+(REQUEST-MEDIA-TYPE-P) signals REQUEST-BODY-UNSUPPORTED-MEDIA-TYPE (415)
+before anything is read; CONTINUE reads the body anyway. Read the body once:
+the stream is consumed."
+  (%require-media-type env require-type)
   (let ((value (%raw-body-value env max-bytes)))
     (if (stringp value)
         (let ((octets (encoding-protocol:encode-to-octets value :encoding :utf-8)))
@@ -135,13 +171,15 @@ does not parse."
       text)))
 
 (defun request-body-text (env &key (max-bytes *max-request-body-bytes*)
-                                   encoding (default-encoding :utf-8))
+                                encoding (default-encoding :utf-8)
+                                require-type)
   "The request body of Clack ENV as a string, read as REQUEST-BODY-OCTETS
-does (same MAX-BYTES, conditions). Decoded with ENCODING, else the
-:CONTENT-TYPE charset (REQUEST-CHARSET), else DEFAULT-ENCODING (UTF-8), via
-encoding-protocol. Bad input signals REQUEST-BODY-DECODE-ERROR (400), an
+does (same MAX-BYTES, REQUIRE-TYPE, conditions). Decoded with ENCODING, else
+the :CONTENT-TYPE charset (REQUEST-CHARSET), else DEFAULT-ENCODING (UTF-8),
+via encoding-protocol. Bad input signals REQUEST-BODY-DECODE-ERROR (400), an
 unknown charset REQUEST-BODY-UNKNOWN-CHARSET (415); both offer USE-VALUE
 (a string to use as the body). A string :RAW-BODY is returned as is."
+  (%require-media-type env require-type)
   (let ((value (%raw-body-value env max-bytes)))
     (if (stringp value)
         value
