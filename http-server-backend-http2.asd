@@ -25,7 +25,8 @@
   :serial t
   :components ((:file "raw-client")
                (:file "http2-package")
-               (:file "http2-backend-test"))
+               (:file "http2-backend-test")
+               (:file "h2c-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

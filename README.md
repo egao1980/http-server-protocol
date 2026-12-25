@@ -197,6 +197,17 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 - **Contract:** the shared raw-client checks the woo and hunchentoot suites run (streaming, late abort, early 500, empty 503, unread body, request body, `Connection: close`, bad framing, bound address, port 0), bind failure, refused half TLS config and TLS. Sealed tests: `tests/async-test.lisp` (14 tests; all pass today with the woo backend standing in for `make-async-backend`). Mutual TLS (`:ssl-client-ca`, `:ssl-client-verify`) follows the "Mutual TLS" section; its test is added after 0.1.0.
 - **Not in 0.1.0:** HTTP/2, WebSocket upgrade, Windows-specific code paths beyond what io-socket gives.
 
+## h2c (#97, contract)
+
+HTTP/2 over cleartext with prior knowledge (RFC 9113 §3.3) on the http2 backend, so `grpc-serve` runs without `:ssl`. Locked decisions:
+
+- **API:** no new symbol. `serve app :backend (make-http2-server-backend)` with neither `:ssl-cert` nor `:ssl-key` listens in cleartext. Exactly one of the two is still refused by `start` (`http-server-start-error`). With both, TLS + ALPN `h2` as today.
+- **One listener, two protocols:** on a cleartext listener a connection whose first 24 octets are the preface `PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n` is HTTP/2; any other connection is HTTP/1.1 on the same port, with the same app and the same backend-neutral contract (`contract-app` paths). No `Upgrade: h2c` (RFC 9113 dropped it).
+- **Env:** `:url-scheme "http"`; `:remote-addr` / `:remote-port` are the client's, as over TLS.
+- **No new wire code:** HTTP/1.1 comes from `http-protocol` (as `http-server-backend-async` uses it) or from reusing a backend of this repository; HTTP/2 from `http2` (egao1980 fork). Public symbols only: a missing `http2` export (e.g. its cleartext dispatcher) is added in the fork and released first.
+- **Sealed tests:** `tests/h2c-test.lisp` (4 tests, raw frames on a plain socket; the half-TLS one passes today). `make-server-needs-certs-on-start` became `make-server-makes-an-http2-server`.
+- **Not in scope:** h2c on the TLS listener, `Upgrade: h2c`, HTTP/1.1 on the TLS listener (ALPN `http/1.1`).
+
 ## Changes
 
 - `http-server-backend-async` 0.1.1: needs cl-stack-ssl >= 3.5.9.16 (`cl+ssl-error`); an older installed copy no longer passes the load (#102).
