@@ -125,8 +125,6 @@ stays open."
   (let ((request-method (%method-keyword method)))
     (unless request-method
       (return-from %answer (%refuse stream 501)))
-    (when (%repeated-content-length-p headers)
-      (return-from %answer (%refuse stream 400)))
     (multiple-value-bind (kind length)
         (handler-case (hp:request-body-framing headers)
           (hp:http-request-error (e)

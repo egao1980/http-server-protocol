@@ -6,7 +6,7 @@
   ;; Contract (#49): see the README section "Async backend (#49, contract)".
   ;; The HTTP/1.1 wire codec comes from http-protocol (http-protocol#108).
   :depends-on ((:version "http-server-protocol" "0.9.0")
-               (:version "http-protocol" "0.12.0")
+               (:version "http-protocol" "0.13.0")
                (:version "io-socket" "0.15.0")
                (:version "ip-protocol" "0.3.0")
                (:version "encoding-protocol" "0.22.0")
