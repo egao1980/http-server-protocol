@@ -147,6 +147,10 @@ stays open."
                              :scheme (if (%tls-context server) "https" "http")
                              :server-name (server-host server)
                              :server-port (server-port server)
+                             :remote-addr
+                             (%ip-text (io:deadline-stream-peer-host (connection-raw conn)))
+                             :remote-port
+                             (io:deadline-stream-peer-port (connection-raw conn))
                              :extra (connection-extra conn))))
         (when (and (not (eq kind :none)) (%expects-continue-p version headers))
           (hp:write-response-head stream 100 '())

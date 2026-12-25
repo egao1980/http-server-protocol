@@ -103,6 +103,30 @@
                                :log (make-broadcast-stream)
                                :backend (async:make-async-backend)))))
 
+(deftest async-env-has-the-peer-address
+  ;; #106: :REMOTE-ADDR and :REMOTE-PORT are the client's.
+  (%with-async (port)
+    (let* ((socket (usocket:socket-connect "127.0.0.1" port
+                                           :element-type '(unsigned-byte 8)
+                                           :timeout 5))
+           (stream (usocket:socket-stream socket)))
+      (unwind-protect
+           (progn
+             (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
+                                  (get-request "/peer" :close t))
+                             stream)
+             (force-output stream)
+             (let* ((reply (with-output-to-string (out)
+                             (loop for byte = (read-byte stream nil)
+                                   while byte
+                                   do (write-char (code-char byte) out))))
+                    (body (subseq reply (header-end reply))))
+               (ok (string= (format nil "addr=127.0.0.1 port=~D"
+                                    (usocket:get-local-port socket))
+                            body)
+                   body)))
+        (usocket:socket-close socket)))))
+
 (deftest async-bind-failure-signals
   (let ((first (srv:serve #'contract-app :host "127.0.0.1" :port 0
                                          :log (make-broadcast-stream)

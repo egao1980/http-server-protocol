@@ -95,13 +95,9 @@ response is done when its function returns."
       (format stream "~&async-server ~A: ~?~%" (server-port server) control args)
       (force-output stream))))
 
-(defun %address-string (octets)
-  "OCTETS (4 or 16) as text: dotted IPv4, or eight IPv6 hex groups."
-  (if (= (length octets) 4)
-      (format nil "~{~D~^.~}" (coerce octets 'list))
-      (format nil "~{~(~X~)~^:~}"
-              (loop for i below (length octets) by 2
-                    collect (+ (* 256 (aref octets i)) (aref octets (1+ i)))))))
+(defun %ip-text (octets)
+  "OCTETS (4 or 16, network order) as text (RFC 5952 for IPv6), or NIL."
+  (and octets (ip:ip-string (ip:ip-from-octets octets))))
 
 ;;; TLS (cl+ssl as cl-stack-ssl loads it, as the woo and hunchentoot
 ;;; backends make their contexts).
@@ -170,7 +166,7 @@ response is done when its function returns."
 (defun %launch (server listener ctx background)
   (let ((backend (uv:make-libuv-backend)))
     (reinitialize-instance server
-                           :host (%address-string (io:socket-listener-host listener))
+                           :host (%ip-text (io:socket-listener-host listener))
                            :port (io:socket-listener-port listener))
     (setf (%tls-context server) ctx
           (%listener server) listener

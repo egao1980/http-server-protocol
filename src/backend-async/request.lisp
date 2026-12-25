@@ -59,7 +59,7 @@ identical repeats; this backend refuses them like the others (#63, #57)."
         (t (subseq host 0 (position #\: host)))))
 
 (defun %make-env (&key method target version headers body length scheme
-                    server-name server-port extra)
+                    server-name server-port remote-addr remote-port extra)
   "The Clack env of one request.  EXTRA (a plist) comes last."
   (let* ((path (%target-path target))
          (query (position #\? path)))
@@ -72,9 +72,8 @@ identical repeats; this backend refuses them like the others (#63, #57)."
            :server-port server-port
            :server-protocol version
            :url-scheme scheme
-           ;; io-socket exports no peer address yet (notes.md).
-           :remote-addr nil
-           :remote-port nil
+           :remote-addr remote-addr
+           :remote-port remote-port
            :headers (%headers-table headers)
            :content-type (%header headers "content-type")
            :content-length length
