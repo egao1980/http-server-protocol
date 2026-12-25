@@ -128,6 +128,7 @@ no limit)."
 /octet-list  200, a list body: an octet vector (1 2 3), then \"ab\"
 /head-length 200, Content-Length 10, an empty list body (for HEAD)
 /string-length  200, Content-Length \"3\" (a string), octets 1 2 3
+/path/...    200, \"path=PATH-INFO query=QUERY-STRING\"
 /ignore-body 200 without reading the request body
 /echo        200, the body it read: \"n=LENGTH sum=SUM ct=TYPE cl=LENGTH-KEY\"
 /text        200, the char codes of REQUEST-BODY-TEXT: \"codes=C1,C2,...\"
@@ -148,6 +149,9 @@ no limit)."
       ((string= path "/string-length")
        (list 200 '(:content-type "text/plain" :content-length "3")
              (%octets 1 2 3)))
+      ((eql 0 (search "/path/" path))
+       (list 200 (list :content-type "text/plain")
+             (list (format nil "path=~A query=~A" path (getf env :query-string)))))
       ((string= path "/peer")
        (list 200 (list :content-type "text/plain")
              (list (format nil "addr=~A port=~A" (getf env :remote-addr)

@@ -217,6 +217,24 @@
         (ok (equal "3" (cdr (assoc "content-length" headers :test #'string-equal))))
         (ok (equal '(1 2 3) (octets-of body)) "string Content-Length: the octets")))))
 
+(deftest h2-path-info-is-decoded
+  ;; #114: as the async backend (#98): %XX decoded, + stays, the query raw,
+  ;; a bad escape kept as sent.  The h2 client sends the path without its
+  ;; query and refuses a bad escape, so those two cases check the splitter.
+  (%with-h2 (port)
+    (multiple-value-bind (status body) (%fetch port "/path/a%20b/%E2%82%AC/c+d")
+      (ok (eq :ok status))
+      (ok (equal (format nil "path=/path/a b/~C/c+d query=NIL" (code-char #x20AC))
+                 (flexi-streams:octets-to-string
+                  ;; the client reads a body with no charset as Latin-1
+                  (coerce (if (stringp body) (map 'list #'char-code body) body)
+                          '(vector (unsigned-byte 8)))
+                  :external-format :utf-8)))))
+  (ok (equal '("/a b" "x=%20")
+             (multiple-value-list (http-server-backend-http2::%split-path-query "/a%20b?x=%20"))))
+  (ok (equal '("/a%zz" nil)
+             (multiple-value-list (http-server-backend-http2::%split-path-query "/a%zz")))))
+
 (deftest h2-empty-503-keeps-empty-body
   (%with-h2 (port)
     (multiple-value-bind (status body code headers) (%fetch port "/empty-503")

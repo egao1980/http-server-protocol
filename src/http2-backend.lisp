@@ -96,11 +96,13 @@ HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
        (string-equal (env-connect-protocol env) "websocket")))
 
 (defun %split-path-query (path)
+  "The :PATH pseudo-header → :PATH-INFO (percent-decoded, lenient: a bad
+escape stays as sent, + stays) and the raw query string or NIL, as the async
+backend (#98, #114)."
   (let* ((p (or path "/"))
          (q (position #\? p)))
-    (if q
-        (values (subseq p 0 q) (subseq p (1+ q)))
-        (values p nil))))
+    (values (encoding-protocol:percent-decode (subseq p 0 q) :lenient t)
+            (and q (subseq p (1+ q))))))
 
 (defun %split-authority (authority)
   "Host and port of an :authority value. An empty or missing port is 443

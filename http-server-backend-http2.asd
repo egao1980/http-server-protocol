@@ -10,7 +10,7 @@
                ;; 2.2.1 exports GET-SETTINGS, VANILLA-SERVER-CONNECTION and the
                ;; error codes (#50, #87)
                (:version "http2/server/threaded" "2.2.4")
-               (:version "encoding-protocol" "0.3.0")
+               (:version "encoding-protocol" "0.22.0")
                "flexi-streams" "usocket" "trivial-garbage")
   :properties (:cl-repo (:ci (:with ("mgl-pax" "dref" "autoload"))))
   :serial t
