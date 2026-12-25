@@ -746,67 +746,81 @@ inside its segment there too.  NIL when they do not line up."
   (list status (list* :content-type "text/plain; charset=utf-8" headers)
         (list text)))
 
+(defgeneric routing-error-response (condition env)
+  (:documentation "Clack response ROUTER-APP gives for the routing CONDITION
+signalled while it handles ENV.  Specialise it on a condition class for a
+response of your own (problem details, a custom 405).  Built in: 404, 405 +
+Allow, 308 + Location (query string kept), 400 for a bad path or query string.
+A ROUTING-ERROR with no more specific method is signalled again.")
+  (:method ((c routing-error) env)
+    (declare (ignore env))
+    (error c))
+  (:method ((c route-not-found) env)
+    (declare (ignore env))
+    (%text-response 404 "Not Found"))
+  (:method ((c route-method-not-allowed) env)
+    (declare (ignore env))
+    (let ((allowed (route-allowed-methods c)))
+      (%text-response 405 "Method Not Allowed"
+                      :allow (if (eq allowed t)
+                                 "*"
+                                 (format nil "~{~A~^, ~}" allowed)))))
+  (:method ((c route-redirect) env)
+    (let ((query (getf env :query-string))
+          (location (concatenate 'string (or (getf env :script-name) "")
+                                 (route-redirect-location c))))
+      (%text-response 308 "Permanent Redirect"
+                      :location (if (and query (plusp (length query)))
+                                    (format nil "~A?~A" location query)
+                                    location))))
+  (:method ((c route-bad-path) env)
+    (declare (ignore env))
+    (%text-response 400 "Bad Request"))
+  (:method ((c bad-query-string) env)
+    (declare (ignore env))
+    (%text-response 400 "Bad Request")))
+
+(defun %dispatch (router env on-match)
+  "Match ENV on ROUTER and call the target.  Routing conditions go up to
+ROUTER-APP."
+  (let* ((raw (%raw-path env))
+         (path (or raw (getf env :path-info) "/"))
+         (method (getf env :request-method))
+         (match (match-route router method path :decode (and raw t)))
+         (target (match-route-object match))
+         (env (list* :route target
+                     :route.template (match-template match)
+                     :route.params (match-params match)
+                     :route.router router
+                     env)))
+    (when on-match (funcall on-match env match))
+    (cond ((and (eq (match-client-cert match) :required)
+                (not (client-cert-verified-p env)))
+           (list 403 '(:content-type "application/problem+json")
+                 (list (%client-cert-problem env))))
+          ((typep target 'route)
+           (funcall (route-handler target) env))
+          (t
+           (funcall (mount-target target)
+                    (list* :script-name (concatenate 'string
+                                                     (or (getf env :script-name) "")
+                                                     (match-script-name match))
+                           :path-info (match-path-info match)
+                           env))))))
+
 (defun router-app (router &key on-match not-found)
   "A Clack app dispatching on ROUTER. The handler gets the env plus
 :ROUTE (route), :ROUTE.TEMPLATE (full template string), :ROUTE.PARAMS (plist)
 and :ROUTE.ROUTER (ROUTER, for URL-FOR). A mounted app gets :SCRIPT-NAME /
-:PATH-INFO for its prefix. No route: 404, wrong method: 405 + Allow, missing
-trailing slash: 308, malformed escape: 400, BAD-QUERY-STRING from the
-handler: 400. NOT-FOUND: a Clack app used for
-404 instead. A route or mount with :CLIENT-CERT :REQUIRED: 403
-(application/problem+json) without a verified TLS client certificate. ON-MATCH: called with (env match) before the handler."
+:PATH-INFO for its prefix. A ROUTING-ERROR (no route, wrong method, missing
+trailing slash, malformed escape, BAD-QUERY-STRING from the handler) answers
+with ROUTING-ERROR-RESPONSE. NOT-FOUND: a Clack app used for 404 instead.
+A route or mount with :CLIENT-CERT :REQUIRED: 403 (application/problem+json)
+without a verified TLS client certificate. ON-MATCH: called with (env match)
+before the handler."
   (lambda (env)
-   (block router-app-call
-    (let* ((raw (%raw-path env))
-           (path (or raw (getf env :path-info) "/"))
-           (method (getf env :request-method))
-           (match
-             (handler-case (match-route router method path :decode (and raw t))
-               (route-not-found ()
-                 (return-from router-app-call
-                   (if not-found
-                       (funcall not-found env)
-                       (%text-response 404 "Not Found"))))
-               (route-method-not-allowed (c)
-                 (let ((allowed (route-allowed-methods c)))
-                   (return-from router-app-call
-                     (%text-response 405 "Method Not Allowed"
-                                     :allow (if (eq allowed t)
-                                                "*"
-                                                (format nil "~{~A~^, ~}" allowed))))))
-               (route-redirect (c)
-                 (let ((q (getf env :query-string))
-                       (loc (concatenate 'string (or (getf env :script-name) "")
-                                         (route-redirect-location c))))
-                   (return-from router-app-call
-                     (%text-response 308 "Permanent Redirect"
-                                     :location (if (and q (plusp (length q)))
-                                                   (format nil "~A?~A" loc q)
-                                                   loc)))))
-               (route-bad-path ()
-                 (return-from router-app-call
-                   (%text-response 400 "Bad Request")))))
-           (target (match-route-object match))
-           (env (list* :route target
-                       :route.template (match-template match)
-                       :route.params (match-params match)
-                       :route.router router
-                       env)))
-      (when on-match (funcall on-match env match))
-      (when (and (eq (match-client-cert match) :required)
-                 (not (client-cert-verified-p env)))
-        (return-from router-app-call
-          (list 403 '(:content-type "application/problem+json")
-                (list (%client-cert-problem env)))))
-      ;; QUERY-PARAMS in the handler: a bad query string is a 400 (#34).
-      (handler-case
-          (if (typep target 'route)
-              (funcall (route-handler target) env)
-              (funcall (mount-target target)
-                       (list* :script-name (concatenate 'string
-                                                        (or (getf env :script-name) "")
-                                                        (match-script-name match))
-                              :path-info (match-path-info match)
-                              env)))
-        (bad-query-string ()
-          (%text-response 400 "Bad Request")))))))
+    (handler-case (%dispatch router env on-match)
+      (routing-error (c)
+        (if (and not-found (typep c 'route-not-found))
+            (funcall not-found env)
+            (routing-error-response c env))))))

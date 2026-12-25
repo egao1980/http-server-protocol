@@ -87,6 +87,7 @@
            #:match-route
            #:url-for
            #:router-app
+           #:routing-error-response
            #:route-params
            #:route-param
            #:env-route
