@@ -208,3 +208,92 @@
                                                  :timeout 2)
                        (error () ""))))
         "no plaintext answer")))
+
+;;; #99: mutual TLS, as the README section "Mutual TLS" and the hunchentoot
+;;; suite (hunchentoot-mtls-test.lisp).
+
+(defun %mtls-get (port &key certificate key (path "/") (until "hello"))
+  "GET PATH over TLS, verifying the server against tests/certs/ca.crt, with an
+optional client CERTIFICATE and KEY → the reply up to the line holding UNTIL."
+  (let ((socket (usocket:socket-connect "127.0.0.1" port
+                                        :element-type '(unsigned-byte 8) :timeout 5)))
+    (unwind-protect
+         (let ((ctx (cl+ssl:make-context :verify-location (namestring (%pki "ca.crt")))))
+           (unwind-protect
+                (cl+ssl:with-global-context (ctx)
+                  (let ((tls (cl+ssl:make-ssl-client-stream
+                              (usocket:socket-stream socket)
+                              :hostname "localhost" :verify :required
+                              :certificate certificate :key key
+                              :external-format :latin-1)))
+                    (unwind-protect
+                         (progn
+                           (write-string (get-request path :close t) tls)
+                           (force-output tls)
+                           (with-output-to-string (out)
+                             (handler-case
+                                 (loop for line = (read-line tls nil)
+                                       while line
+                                       do (write-line line out)
+                                       until (search until line))
+                               (cl-stack-ssl:cl+ssl-error () nil))))
+                      (close tls))))
+             (cl+ssl:ssl-ctx-free ctx)))
+      (usocket:socket-close socket))))
+
+(defun %mtls-router ()
+  (let ((r (srv:make-router))
+        (hello (lambda (env)
+                 (declare (ignore env))
+                 '(200 (:content-type "text/plain") ("hello")))))
+    (srv:add-route r "/" hello)
+    (srv:add-route r "/mtls" hello :client-cert :required)
+    (srv:add-route r "/who"
+                   (lambda (env)
+                     (list 200 '(:content-type "text/plain")
+                           (list (format nil "cert=~:[none~;der~] verified=~:[no~;yes~] end"
+                                         (srv:env-client-cert env)
+                                         (srv:client-cert-verified-p env))))))
+    (srv:router-app r)))
+
+(defun %serve-mtls (verify)
+  (srv:serve (%mtls-router) :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                            :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+                            :backend (async:make-async-backend :ssl-client-ca (namestring (%pki "ca.crt"))
+                                                               :ssl-client-verify verify)))
+
+(deftest async-mutual-tls-required
+  #+windows (skip "TLS test client: Windows")
+  #-windows
+  (let* ((server (%serve-mtls :required))
+         (port (srv:server-port server))
+         (client (list :certificate (namestring (%pki "client.crt"))
+                       :key (namestring (%pki "client.key")))))
+    (unwind-protect
+         (progn
+           (testing "a client certificate from the CA is accepted"
+             (ok (search "cert=der verified=yes"
+                         (apply #'%mtls-get port :path "/who" :until "verified=" client))))
+           (testing "no client certificate: the handshake fails"
+             (ok (not (search "hello" (handler-case (%mtls-get port)
+                                        (error () "")))))))
+      (srv:stop server))))
+
+(deftest async-mutual-tls-optional-per-route
+  #+windows (skip "TLS test client: Windows")
+  #-windows
+  (let* ((server (%serve-mtls :optional))
+         (port (srv:server-port server))
+         (client (list :certificate (namestring (%pki "client.crt"))
+                       :key (namestring (%pki "client.key")))))
+    (unwind-protect
+         (progn
+           (testing "no client certificate: the handshake works"
+             (ok (search "hello" (%mtls-get port)) "open route")
+             (ok (search "cert=none verified=no" (%mtls-get port :path "/who" :until "verified=")))
+             (ok (search " 403" (%mtls-get port :path "/mtls" :until "HTTP/"))
+                 "route that needs one: 403"))
+           (testing "a client certificate from the CA"
+             (ok (search "hello" (apply #'%mtls-get port :path "/mtls" client))
+                 "route that needs one: 200")))
+      (srv:stop server))))
