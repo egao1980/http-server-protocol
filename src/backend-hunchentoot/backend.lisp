@@ -637,6 +637,25 @@ digits (#107).  Anything else is an app error before the head."
       (unless done
         (usocket:socket-close listener)))))
 
+;;; A port in use (#105).  Hunchentoot listens with SO_REUSEADDR.  On
+;;; Windows that lets a second socket bind an address and port another one
+;;; listens on: START returned a server and nothing was signalled.  There
+;;; the listener is made without it (Windows does not need it to bind again
+;;; after TIME_WAIT); a port in use fails the bind, an HTTP-SERVER-BIND-ERROR.
+
+#+(or windows win32)
+(defmethod hunchentoot:start-listening ((acceptor stack-acceptor-mixin))
+  (when (hunchentoot::acceptor-listen-socket acceptor)
+    (error "acceptor ~A is already listening" acceptor))
+  (setf (hunchentoot::acceptor-listen-socket acceptor)
+        (usocket:socket-listen (or (hunchentoot:acceptor-address acceptor)
+                                   usocket:*wildcard-host*)
+                               (hunchentoot:acceptor-port acceptor)
+                               :reuseaddress nil
+                               :backlog (hunchentoot:acceptor-listen-backlog acceptor)
+                               :element-type '(unsigned-byte 8)))
+  (values))
+
 (defmethod backend-make-server ((backend hunchentoot-backend)
                                 &key (host "127.0.0.1") (port 8080) app
                                   ssl-cert ssl-key backlog log)

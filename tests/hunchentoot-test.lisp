@@ -144,6 +144,42 @@
   (check-bound-address
    (lambda (host) (srv:serve #'contract-app :host host :port 0))))
 
+;;; #105: a port this image already listens on is a bind error (Windows let
+;;; a second listener bind it).
+
+(deftest port-in-use-is-a-bind-error
+  (let ((first (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                         :log (make-broadcast-stream))))
+    (unwind-protect
+         (let ((server (srv:backend-make-server srv:*http-server-backend*
+                                                :host "127.0.0.1"
+                                                :port (srv:server-port first)
+                                                :app #'contract-app
+                                                :log (make-broadcast-stream))))
+           (ok (signals (srv:start server) 'srv:http-server-bind-error))
+           (ng (srv:running-p server))
+           (ok (search "HTTP/1.1 200"
+                       (raw-exchange (srv:server-port first)
+                                     (get-request "/ignore-body" :close t)))
+               "the first server still answers"))
+      (srv:stop first))))
+
+;;; Windows only: macOS (BSD) lets a wildcard listener share the port of
+;;; a specific one with SO_REUSEADDR, as every server there does.
+#+(or windows win32)
+(deftest wildcard-over-port-in-use-is-a-bind-error
+  (let ((first (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                         :log (make-broadcast-stream))))
+    (unwind-protect
+         (let ((server (srv:backend-make-server srv:*http-server-backend*
+                                                :host "0.0.0.0"
+                                                :port (srv:server-port first)
+                                                :app #'contract-app
+                                                :log (make-broadcast-stream))))
+           (ok (signals (srv:start server) 'srv:http-server-bind-error))
+           (ng (srv:running-p server)))
+      (srv:stop first))))
+
 ;;; #26: listen backlog and worker cap.
 
 (deftest backlog-reaches-acceptor
