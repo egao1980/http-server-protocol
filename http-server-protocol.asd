@@ -26,7 +26,7 @@
                "hunchentoot"
                "concurrency-protocol"
                "usocket"
-               "cl-stack-ssl"
+               (:version "cl-stack-ssl" "3.5.9.16")
                "flexi-streams")
   :pathname "tests"
   :serial t

@@ -35,7 +35,7 @@ UNTIL, or signals."
                                        while line
                                        do (write-line line out)
                                        until (search until line))
-                               (cl+ssl::ssl-error () nil))))
+                               (cl-stack-ssl:cl+ssl-error () nil))))
                       (close tls))))
              (cl+ssl:ssl-ctx-free ctx)))
       (usocket:socket-close socket))))
