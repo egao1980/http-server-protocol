@@ -18,8 +18,9 @@
   (version nil :read-only t)            ; the request's :HTTP/1.0 or :HTTP/1.1
   (method nil :read-only t)             ; the request method, a string
   (close nil)                           ; true: Connection: close, then close
-  (log nil :read-only t)                ; function of (control &rest args)
+  (log nil :read-only t)                ; function of (message &rest fields)
   (head-sent nil)
+  (status nil)                          ; the status sent, once the head is out
   (body nil)                            ; streamed body stream, or NIL
   (finished nil)
   (peer-error nil))
@@ -82,7 +83,8 @@ peer's (#98): noted in EXCHANGE so %RESPOND does not log it as the app's."
                           (if (exchange-close exchange)
                               (append fields '(("Connection" . "close")))
                               fields))
-  (setf (exchange-head-sent exchange) t))
+  (setf (exchange-head-sent exchange) t
+        (exchange-status exchange) status))
 
 (defun %send-file (exchange status fields path)
   (let ((stream (exchange-stream exchange)))
@@ -200,10 +202,11 @@ streamed body and returns its writer; (status headers body) is sent whole."
   "After the head: log once and abort.  Before it: STATUS (500 is logged)."
   (let ((log (exchange-log exchange)))
     (cond ((exchange-head-sent exchange)
-           (funcall log "~A (after the response head; connection aborted)" condition)
+           (funcall log "app error after the response head; connection aborted"
+                    :error (princ-to-string condition))
            (%abort exchange))
           ((= status 500)
-           (funcall log "~A" condition)
+           (funcall log "app error" :error (princ-to-string condition))
            (%send-list exchange +internal-error+))
           (t
            (setf (exchange-close exchange) t)

@@ -13,7 +13,9 @@
                (:version "cl-stack-ssl" "3.5.9.16")
                "event-protocol"
                "event-backend-libuv"
-               (:version "concurrency-protocol" "0.1.0"))
+               (:version "concurrency-protocol" "0.1.0")
+               (:version "log-protocol" "0.1.4")
+               (:version "telemetry-protocol" "0.5.0"))
   :serial t
   :pathname "src/backend-async"
   :components ((:file "package")
