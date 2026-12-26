@@ -317,6 +317,10 @@ optional client CERTIFICATE and KEY → the reply up to the line holding UNTIL."
                             :backend (async:make-async-backend :ssl-client-ca (namestring (%pki "ca.crt"))
                                                                :ssl-client-verify verify)))
 
+(deftest async-mutual-tls-session-resumption
+  (check-tls-session-resumption
+   (lambda (ca) (async:make-async-backend :ssl-client-ca ca))))
+
 (deftest async-mutual-tls-required
   #+windows (skip "TLS test client: Windows")
   #-windows

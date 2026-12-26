@@ -210,17 +210,6 @@ certificate, or NIL.")))
 (:CERT der :VERIFIED flag) once read.  NIL on a plain connection.")
 
 #-hunchentoot-no-ssl
-(defun %make-client-context (ca-file verify)
-  (let ((ctx (cl+ssl:make-context
-              :verify-mode (if (eq verify :optional)
-                               cl+ssl:+ssl-verify-peer+
-                               (logior cl+ssl:+ssl-verify-peer+
-                                       cl+ssl:+ssl-verify-fail-if-no-peer-cert+))
-              :verify-location ca-file)))
-    (cl-stack-ssl:apply-tls-defaults :context ctx)
-    ctx))
-
-#-hunchentoot-no-ssl
 (defmethod hunchentoot:initialize-connection-stream :around ((acceptor stack-ssl-acceptor) stream)
   (declare (ignore stream))
   (let* ((ctx (%client-context acceptor))
@@ -787,9 +776,9 @@ server_address: port 0 and a host name are resolved now."
                                :ssl-privatekey-file (%ssl-key server)
                                (and (%ssl-client-ca server)
                                     (list :client-context
-                                          (%make-client-context
-                                           (%ssl-client-ca server)
-                                           (%ssl-client-verify server)))))
+                                          (cl-stack-ssl:make-tls-server-context
+                                           :client-ca (%ssl-client-ca server)
+                                           :client-verify (%ssl-client-verify server)))))
                         (list :error-template-directory nil))))))
       (handler-case
           (progn

@@ -247,6 +247,10 @@ up to UNTIL (or end of file)."
              (coerce text 'simple-string)))
       (usocket:socket-close socket))))
 
+(deftest woo-mutual-tls-session-resumption
+  (check-tls-session-resumption
+   (lambda (ca) (http-server-backend-woo:make-woo-backend :ssl-client-ca ca))))
+
 #-win32
 (deftest woo-mutual-tls-per-route
   (let* ((r (srv:make-router))

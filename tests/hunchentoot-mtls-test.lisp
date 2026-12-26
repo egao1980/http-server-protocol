@@ -48,6 +48,12 @@ Content-Length of body), or signals."
   (declare (ignore env))
   '(200 (:content-type "text/plain") ("hello")))
 
+(deftest mutual-tls-session-resumption
+  #+windows (skip "TLS test client: Windows")
+  #-windows
+  (check-tls-session-resumption
+   (lambda (ca) (http-server-backend-hunchentoot:make-hunchentoot-backend :ssl-client-ca ca))))
+
 (deftest mutual-tls-client-ca
   ;; the cl+ssl test client over a usocket stream reads nothing on Windows
   #+windows (skip "TLS test client: Windows")

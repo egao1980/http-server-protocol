@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -751,6 +751,46 @@ Returns (values answered-200 failed-connects statuses)."
       (dolist (s sockets) (ignore-errors (usocket:socket-close s))))))
 
 ;;; The bound address (#75), backend-neutral.
+
+(defun %s-client (port &rest options)
+  "GET /close through `openssl s_client` with a client certificate.  The output."
+  (flet ((pki (name)
+           (uiop:native-namestring
+            (asdf:system-relative-pathname "http-server-protocol"
+                                           (concatenate 'string "tests/certs/" name)))))
+    (with-input-from-string (in (get-request "/close"))
+      (uiop:run-program (append (list "openssl" "s_client" "-connect"
+                                      (format nil "127.0.0.1:~D" port)
+                                      "-cert" (pki "client.crt") "-key" (pki "client.key")
+                                      "-CAfile" (pki "ca.crt") "-ign_eof")
+                                options)
+                        :input in :output :string :error-output :output
+                        :ignore-error-status t))))
+
+(defun check-tls-session-resumption (make-backend)
+  "#112: with client certificates asked for, a client that comes back with its
+TLS session is served.  MAKE-BACKEND gets the client CA file."
+  (if (not (ignore-errors (uiop:run-program '("openssl" "version")) t))
+      (rove:skip "openssl not available")
+      (flet ((pki (name)
+               (asdf:system-relative-pathname "http-server-protocol"
+                                              (concatenate 'string "tests/certs/" name))))
+        (let ((server (http-server-protocol:serve
+                       #'contract-app
+                       :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                       :ssl-cert (pki "server.crt") :ssl-key (pki "server.key")
+                       :backend (funcall make-backend (namestring (pki "ca.crt"))))))
+          (unwind-protect
+               (dolist (version '("-tls1_2" "-tls1_3"))
+                 (uiop:with-temporary-file (:pathname session)
+                   (let* ((port (http-server-protocol:server-port server))
+                          (file (uiop:native-namestring session))
+                          (first (%s-client port version "-sess_out" file))
+                          (again (%s-client port version "-sess_in" file)))
+                     (rove:ok (search "HTTP/1.1 200" first) (format nil "~A: first" version))
+                     (rove:ok (search "HTTP/1.1 200" again) (format nil "~A: again" version))
+                     (rove:ok (search "Reused, " again) (format nil "~A: resumed" version)))))
+            (http-server-protocol:stop server))))))
 
 (defun check-bound-address (serve)
   "SERVE, called with a host, starts a server there on port 0. SERVER-HOST and

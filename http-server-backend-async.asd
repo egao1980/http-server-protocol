@@ -9,7 +9,7 @@
                (:version "http-server-http1" "0.1.0")
                (:version "io-socket" "0.15.0")
                (:version "ip-protocol" "0.3.0")
-               (:version "cl-stack-ssl" "3.5.9.16")
+               (:version "cl-stack-ssl" "3.5.9.30")
                "event-protocol"
                "event-backend-libuv"
                (:version "concurrency-protocol" "0.1.0")

@@ -6,7 +6,7 @@
   :depends-on ((:version "http-server-protocol" "0.13.0")
                ;; first: the stack's OpenSSL for Hunchentoot's cl+ssl; TLS
                ;; defaults on the mutual TLS context
-               (:version "cl-stack-ssl" "3.5.9.10")
+               (:version "cl-stack-ssl" "3.5.9.30")
                ;; internals listed in src/backend-hunchentoot/backend.lisp (#60);
                ;; cl-repo.lock holds the exact versions
                (:version "clack-handler-hunchentoot" "0.5.0")

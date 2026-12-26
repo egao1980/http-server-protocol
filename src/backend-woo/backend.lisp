@@ -205,16 +205,9 @@ the start of a stream (#116)."
   "SSL_CTX that asks for (and with :REQUIRED demands) a client certificate
 from SERVER's client CA, or NIL."
   (let ((ca (%ssl-client-ca server)))
-    (when ca
-      (cl+ssl:ensure-initialized)
-      (let ((ctx (cl+ssl:make-context
-                  :verify-mode (if (eq (%ssl-client-verify server) :optional)
-                                   cl+ssl:+ssl-verify-peer+
-                                   (logior cl+ssl:+ssl-verify-peer+
-                                           cl+ssl:+ssl-verify-fail-if-no-peer-cert+))
-                  :verify-location ca)))
-        (cl-stack-ssl:apply-tls-defaults :context ctx)
-        ctx))))
+    (and ca
+         (cl-stack-ssl:make-tls-server-context
+          :client-ca ca :client-verify (%ssl-client-verify server)))))
 
 (defparameter +logger+ "HTTP-SERVER-BACKEND-WOO" "The logger of this backend's lines.")
 
