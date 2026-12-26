@@ -122,6 +122,13 @@
   (%with-async (port)
     (check-head-has-no-body port)))
 
+(deftest async-foreground-start-blocks-until-stop
+  (check-foreground-start
+   (srv:backend-make-server (async:make-async-backend) :host "127.0.0.1" :port 0
+                                                       :app #'contract-app
+                                                       :log (make-broadcast-stream))
+   #'answers-ok-p))
+
 (deftest async-port-0-reports-the-bound-port
   (%with-async (port)
     (ok (plusp port) "SERVER-PORT is the bound port")

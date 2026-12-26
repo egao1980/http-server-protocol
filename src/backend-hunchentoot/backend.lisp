@@ -694,7 +694,6 @@ server_address: port 0 and a host name are resolved now."
   (reinitialize-instance server :port (hunchentoot:acceptor-port acceptor)))
 
 (defmethod start ((server hunchentoot-server) &key (background t))
-  (declare (ignore background))
   (when (running-p server)
     (return-from start server))
   (let* ((ssl (and (%ssl-cert server) (%ssl-key server)))
@@ -735,6 +734,8 @@ server_address: port 0 and a host name are resolved now."
         (error (e)
           (error 'http-server-bind-error
                  :message (format nil "hunchentoot start failed: ~a" e))))))
+  (unless background
+    (wait-until-stopped server))
   server)
 
 (defmethod stop ((server hunchentoot-server) &key soft)

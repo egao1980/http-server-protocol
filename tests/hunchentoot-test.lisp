@@ -132,6 +132,13 @@
 
 ;;; #75: port 0 lets the OS choose; SERVER-PORT is the bound port.
 
+(deftest foreground-start-blocks-until-stop
+  (check-foreground-start
+   (srv:backend-make-server srv:*http-server-backend* :host "127.0.0.1" :port 0
+                                                      :app #'contract-app
+                                                      :log (make-broadcast-stream))
+   #'answers-ok-p))
+
 (deftest port-0-reports-the-bound-port
   (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port 0)))
     (unwind-protect

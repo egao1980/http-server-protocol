@@ -515,6 +515,18 @@ on its default signature algorithms).  NIL for any other curl."
             (http-server-protocol:stop server)))
         (http-server-protocol/tests/raw:check-bound-address #'serve)))
 
+(deftest h2-foreground-start-blocks-until-stop
+  (http-server-protocol/tests/raw:check-foreground-start
+   (http-server-protocol:backend-make-server
+    (make-http2-server-backend)
+    :host "127.0.0.1" :port 0 :app #'http-server-protocol/tests/raw:contract-app
+    :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+    :log (make-broadcast-stream))
+   (lambda (port)
+     (multiple-value-bind (status body code) (%fetch port "/ok")
+       (declare (ignore body))
+       (and (eq :ok status) (eql 200 code))))))
+
 ;;; #93: STOP right after START must not leave OpenSSL in a bad state (a
 ;;; listener interrupted inside SSL_CTX_new); the next server still answers.
 

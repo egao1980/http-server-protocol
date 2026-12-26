@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -632,3 +632,32 @@ HTTPServer.server_address, and the reported port takes connections."
                       (rove:ok socket (format nil "~A: the port takes connections" host))
                       (usocket:socket-close socket))))
              (http-server-protocol:stop server))))
+
+;;; START :BACKGROUND NIL (#125), backend-neutral.
+
+(defun check-foreground-start (server answers-p)
+  "START SERVER (stopped) with :BACKGROUND NIL blocks its thread while the
+server answers (ANSWERS-P, called with the port) and returns SERVER after STOP
+from this thread."
+  (let* ((returned nil)
+         (thread (stack-concurrency:make-thread
+                  (lambda ()
+                    (setf returned (http-server-protocol:start server :background nil)))
+                  :name "foreground start")))
+    (unwind-protect
+         (progn
+           (loop repeat 200 until (http-server-protocol:running-p server)
+                 do (sleep 0.02))
+           (sleep 0.2)
+           (rove:ok (funcall answers-p (http-server-protocol:server-port server))
+                    "the server answers")
+           (rove:ok (null returned) "START has not returned"))
+      (http-server-protocol:stop server))
+    (loop repeat 250 while (stack-concurrency:thread-alive-p thread)
+          do (sleep 0.02))
+    (rove:ok (eq server returned) "START returns the server after STOP")
+    (rove:ok (not (http-server-protocol:running-p server)))))
+
+(defun answers-ok-p (port)
+  "GET /ok on PORT answers 200 over plain HTTP/1.1."
+  (eql 0 (search "HTTP/1.1 200" (raw-exchange port (get-request "/ok" :close t)))))

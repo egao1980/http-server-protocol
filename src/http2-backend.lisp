@@ -515,7 +515,6 @@ connection threads."
                  :max-request-body-bytes (backend-max-request-body-bytes backend)))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))
-  (declare (ignore background))
   (unless (and (http2-server-ssl-cert server) (http2-server-ssl-key server))
     (error 'http-server-protocol:http-server-start-error
            :message "HTTP/2 server requires :ssl-cert and :ssl-key"))
@@ -523,7 +522,10 @@ connection threads."
   ;; its "starting" / "Connected" / "Disconnected" lines go to the
   ;; server's log, not stdout (#25).
   (let ((http2/server:*log-stream* (or (http2-server-log server) *error-output*)))
-    (%start-http2 server)))
+    (%start-http2 server))
+  (unless background
+    (http-server-protocol:wait-until-stopped server))
+  server)
 
 (defun %start-http2 (server)
   ;; CREATE-SERVER, not START: its second value is the listening socket.
