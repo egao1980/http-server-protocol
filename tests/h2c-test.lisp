@@ -136,6 +136,7 @@ come within TIMEOUT seconds."
     (http-server-protocol/tests/raw:check-unread-body port)
     (http-server-protocol/tests/raw:check-echo-body port)
     (http-server-protocol/tests/raw:check-connection-close port "/close")
+    (http-server-protocol/tests/raw:check-client-close port)
     (http-server-protocol/tests/raw:check-bad-framing port)
     (http-server-protocol/tests/raw:check-head-has-no-body port)
     (http-server-protocol/tests/raw:check-odd-requests port)))

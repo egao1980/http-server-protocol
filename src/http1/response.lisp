@@ -22,16 +22,6 @@
   (finished nil)
   (peer-error nil))
 
-(defun %close-token-p (value)
-  "True when the Connection field VALUE lists the token close."
-  (and (stringp value)
-       (loop for start = 0 then (1+ end)
-             for end = (or (position #\, value :start start) (length value))
-             thereis (string-equal "close"
-                                   (string-trim '(#\Space #\Tab)
-                                                (subseq value start end)))
-             while (< end (length value)))))
-
 (defun %header-name (name)
   (if (symbolp name)
       (string-capitalize (symbol-name name))
@@ -45,7 +35,7 @@ out; the app's Connection: close closes EXCHANGE."
     (loop for (name value) on plist by #'cddr
           for string = (%header-name name)
           do (cond ((string-equal string "connection")
-                    (when (%close-token-p value)
+                    (when (srv:connection-close-p value)
                       (setf (exchange-close exchange) t)))
                    ((or (null value)
                         (string-equal string "content-length")

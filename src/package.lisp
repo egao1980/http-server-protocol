@@ -121,6 +121,7 @@
            #:request-body-expected-media-type
            #:request-body-content-type
            #:response-body-length
+           #:connection-close-p
            #:wait-until-stopped
            #:with-request-span
            #:note-response-status

@@ -199,3 +199,15 @@ sends no body, and a missing file is an app error while a 500 is possible."
       (vector (chunk-length body))
       (pathname (with-open-file (in body :element-type '(unsigned-byte 8))
                   (file-length in))))))
+
+(defun connection-close-p (value)
+  "True when VALUE, a Connection field value or NIL, lists the token close (RFC
+9110 7.6.1: comma separated, any case).  For backends, on the request's field
+and on the app's."
+  (and (stringp value)
+       (loop for start = 0 then (1+ end)
+             for end = (or (position #\, value :start start) (length value))
+             thereis (string-equal "close"
+                                   (string-trim '(#\Space #\Tab)
+                                                (subseq value start end)))
+             while (< end (length value)))))

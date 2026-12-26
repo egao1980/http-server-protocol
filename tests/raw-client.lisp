@@ -8,7 +8,7 @@
            #:check-streaming-ok #:check-late-abort #:check-early-500
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
-           #:check-connection-close #:check-bad-framing #:check-server-header
+           #:check-connection-close #:check-client-close #:check-bad-framing #:check-server-header
            #:check-body-shapes
            #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption))
 
@@ -31,9 +31,12 @@ function of the text so far) is true.
 Stops at EOF, at TIMEOUT seconds, or when UNTIL (a function of the text
 so far) is true.  Returns (values text closed-p).
 Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
-  (let* ((sock (usocket:socket-connect "127.0.0.1" port
+  (let* (
+         ;; :TIMEOUT is the read timeout too: past the deadline, or the reader
+         ;; would take a silent open connection for a closed one.
+         (sock (usocket:socket-connect "127.0.0.1" port
                                        :element-type '(unsigned-byte 8)
-                                       :timeout timeout))
+                                       :timeout (+ timeout 5)))
          (stream (usocket:socket-stream sock))
          (lock (stack-concurrency:make-lock))
          (out (make-array 0 :element-type '(unsigned-byte 8)
@@ -489,6 +492,28 @@ a next request, sent after the reply, gets no answer."
       (rove:ok (search "connection: close" head) "it says close")
       (rove:ok (= 1 (count-of "HTTP/1.1" text)) "second request not served")
       (rove:ok closed-p "server closes the connection"))))
+
+(defun check-client-close (port)
+  "#130: the server closes after its reply when the request says Connection:
+close (RFC 9112 9.6), alone or in a list of tokens, whether the reply has a
+length (/server) or is streamed (/ok); otherwise the connection stays open."
+  (flet ((request (path connection)
+           (format nil "GET ~A HTTP/1.1~AHost: 127.0.0.1~A~@[Connection: ~A~]~A~A"
+                   path (%crlf) (%crlf) connection
+                   (if connection (%crlf) "") (%crlf))))
+    (loop for (path done) in '(("/ok" "done") ("/server" "named"))
+          do (dolist (connection '("close" "x-other, Close"))
+               (multiple-value-bind (text closed-p)
+                   (raw-exchange port (request path connection) :timeout 4)
+                 (rove:ok (search done text)
+                          (format nil "~A, Connection: ~A: whole reply" path connection))
+                 (rove:ok closed-p "then closed")))
+             (let ((text (raw-exchange
+                          port (request path nil)
+                          :then-send (get-request "/close" :close t)
+                          :then-when (lambda (s) (search done s)))))
+               (rove:ok (= 2 (count-of "HTTP/1.1 200" text))
+                        (format nil "~A: kept open without it" path))))))
 
 ;;; Request framing (#57, RFC 9112 6.3): a request whose length the server
 ;;; cannot tell for sure is refused with 400 and the connection is closed;

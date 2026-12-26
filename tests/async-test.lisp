@@ -113,6 +113,9 @@
     (dolist (path '("/close" "/close-stream"))
       (testing path (check-connection-close port path)))))
 
+(deftest async-client-connection-close-closes
+  (%with-async (port) (check-client-close port)))
+
 (deftest async-bad-framing-is-400-and-close
   (%with-async (port)
     (check-bad-framing port)))

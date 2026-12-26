@@ -162,24 +162,25 @@ the start of a stream (#116)."
   '(500 (:content-type "text/plain") ("Internal Server Error"))
   "The 500 every backend sends for an app error before the head.")
 
-;;; Connection: close from the app (#35).  Woo decides keep-alive from the
-;;; request's Connection header alone: it sent "Connection: keep-alive" next
-;;; to the app's "close" and kept the connection.  Woo reads that header
-;;; after the app returns, so the wrapper sets it on the request; a
-;;; streamed body closes the socket after its last chunk.  (Woo reads the
-;;; whole request body before the app runs: nothing is left unread.)
-
-(defun %close-head-p (head)
-  (let ((value (getf (second head) :connection)))
-    (and (stringp value) (search "close" value :test #'char-equal))))
+;;; Connection: close, from the app (#35) or the client (#130).  Woo decides
+;;; keep-alive from the request's Connection header alone, and only when it is
+;;; the one word close: it sent "Connection: keep-alive" next to the app's
+;;; "close" and kept the connection.  Woo reads that header after the app
+;;; returns, so the wrapper sets it on the request.  Woo never closes after a
+;;; streamed body; the wrapper closes the socket after the last chunk.  (Woo
+;;; reads the whole request body before the app runs: nothing is left unread.)
 
 (defun %note-close (env head)
-  "When HEAD says Connection: close, make Woo close after the reply."
-  (when (%close-head-p head)
-    (let ((headers (getf env :headers)))
-      (when (hash-table-p headers)
-        (setf (gethash "connection" headers) "close"))))
-  head)
+  "True when the connection ends with this reply: HEAD or the request says
+Connection: close, or the client speaks HTTP/1.0.  Woo is told through the
+request's header."
+  (let* ((headers (getf env :headers))
+         (close-p (or (eq (getf env :server-protocol) :http/1.0)
+                      (connection-close-p (getf (second head) :connection))
+                      (connection-close-p (gethash "connection" headers)))))
+    (when close-p
+      (setf (gethash "connection" headers) "close"))
+    close-p))
 
 (defun %closing-writer (writer socket)
   "WRITER that closes SOCKET after the last chunk."
@@ -218,15 +219,15 @@ An error before the head is a 500 (Woo's own has an empty body, #25)."
         (head-sent nil))
     (flet ((send (head)
              (setf head (%woo-response env (%check-response head)))
-             (%note-close env head)
              (note-response-status (first head))
-             (let ((writer (funcall responder head)))
+             (let ((close-p (%note-close env head))
+                   (writer (funcall responder head)))
                (setf head-sent t)
                (cond
                  ((%head-request-p env)
                   (%head-writer socket (and (functionp writer) writer)))
                  ((functionp writer)
-                  (when (%close-head-p head)
+                  (when close-p
                     (setf writer (%closing-writer writer socket)))
                   (lambda (body &rest args)
                     (%check-chunk body)

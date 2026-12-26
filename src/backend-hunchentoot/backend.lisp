@@ -299,15 +299,12 @@ found for the method, whatever its case (#116).")
           ((%exchange-chunked exchange) nil)
           (t 0))))
 
-(defun %close-token-p (value)
-  (and (stringp value) (search "close" value :test #'char-equal)))
-
 (defun %settle-head ()
   "Before the head: note the app's Connection: close; announce one for a
 rest over the drain limit."
   (let ((exchange *%exchange*))
     (when exchange
-      (when (%close-token-p (hunchentoot:header-out :connection))
+      (when (connection-close-p (hunchentoot:header-out :connection))
         (setf (%exchange-close exchange) t))
       (let ((rest (%known-rest exchange)))
         (when (and rest (> rest *unread-body-drain-limit*))

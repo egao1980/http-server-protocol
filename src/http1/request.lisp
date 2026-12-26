@@ -21,7 +21,7 @@
   "The client asked for the connection to end after this exchange."
   (or (eq version :http/1.0)
       (loop for (name . value) in headers
-            thereis (and (string= name "connection") (%close-token-p value)))))
+            thereis (and (string= name "connection") (srv:connection-close-p value)))))
 
 (defun %expects-continue-p (version headers)
   (let ((value (%header headers "expect")))
