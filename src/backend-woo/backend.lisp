@@ -83,12 +83,9 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
   response)
 
 ;;; Body shapes (#107).  Woo's writer sets :CONTENT-LENGTH in the app's own
-;;; header list (a quoted constant in most apps), sends Content-Length: 0
-;;; for an empty list body on HEAD, and counts only the strings of a list
-;;; body for an HTTP/1.0 Content-Length.  So Woo gets a fresh header list,
-;;; a list body holding octet vectors as one octet vector, and on HEAD an
-;;; empty list body with the app's Content-Length as an empty vector (Woo
-;;; then keeps that length).
+;;; header list (a quoted constant in most apps) and counts only the strings
+;;; of a list body for an HTTP/1.0 Content-Length.  So Woo gets a fresh header
+;;; list, and a list body holding octet vectors as one octet vector.
 
 (defun %list-octets (chunks)
   "CHUNKS (strings, UTF-8, and octet vectors) as one octet vector."
@@ -102,17 +99,38 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
       (replace out part :start1 start)
       (incf start (length part)))))
 
+;;; HEAD (#123, RFC 9110 9.3.2): the head only.  An empty octet vector makes
+;;; Woo send the head with the given Content-Length and nothing else.  A
+;;; streamed body of unknown length gets its chunked head, its chunks are
+;;; dropped and the connection closes at the end, as after a streamed GET.
+
+(defun %head-request-p (env)
+  (eq (getf env :request-method) :head))
+
+(defun %head-response (status headers body body-p)
+  (let ((length (or (getf headers :content-length)
+                    (and body (response-body-length body)))))
+    (cond
+      (length
+       (setf (getf headers :content-length) length)
+       (list status headers (make-array 0 :element-type '(unsigned-byte 8))))
+      (body-p (list status headers body))
+      (t (list status headers)))))
+
+(defun %head-writer (socket writer)
+  "Drops the chunks of a streamed HEAD response.  WRITER is Woo's, or NIL
+when the response is already complete."
+  (lambda (body &key close &allow-other-keys)
+    (%check-chunk body)
+    (when (and close writer) (%abort-socket socket))))
+
 (defun %woo-response (env response)
   "RESPONSE, a checked (status headers [body]), as Woo should get it."
   (destructuring-bind (status headers &optional (body nil body-p)) response
     (let ((headers (copy-list headers)))
       (cond
+        ((%head-request-p env) (%head-response status headers body body-p))
         ((not body-p) (list status headers))
-        ((and (null body)
-              (eq (getf env :request-method) :head)
-              (getf headers :content-length))
-         (list status headers
-               (make-array 0 :element-type '(unsigned-byte 8))))
         ((and (consp body)
               (some (lambda (chunk) (typep chunk '(vector (unsigned-byte 8)))) body))
          (list status headers (%list-octets body)))
@@ -197,25 +215,28 @@ from SERVER's client CA, or NIL."
                                  (%note-close env head)
                                  (let ((writer (funcall responder head)))
                                    (setf head-sent t)
-                                   (when (functionp writer)
-                                     (when (%close-head-p head)
-                                       (setf writer (%closing-writer
-                                                     writer (getf env :clack.io))))
-                                     (lambda (body &rest args)
-                                       (%check-chunk body)
-                                       (apply writer body args))))))
+                                   (cond
+                                     ((%head-request-p env)
+                                      (%head-writer (getf env :clack.io) (and (functionp writer) writer)))
+                                     ((functionp writer)
+                                      (when (%close-head-p head)
+                                        (setf writer (%closing-writer
+                                                      writer (getf env :clack.io))))
+                                      (lambda (body &rest args)
+                                        (%check-chunk body)
+                                        (apply writer body args)))))))
                     (error (e)
                       (vom:error "~A~:[~; (after the response head; connection aborted)~]"
                                  e head-sent)
                       (if head-sent
                           (%abort-socket (getf env :clack.io))
-                          (funcall responder +internal-error+))))))
+                          (funcall responder (%woo-response env +internal-error+)))))))
               (%note-close env (%woo-response env (%check-response response)))))
       ;; An app error or a bad list body before any head (#25): Woo's own
       ;; 500 has an empty body.
       (error (e)
         (vom:error "~A" e)
-        +internal-error+)))))
+        (%woo-response env +internal-error+))))))
 
 ;;; Start (#24).  The listening socket is bound here, in the caller: a bind
 ;;; failure is an HTTP-SERVER-BIND-ERROR from START, and connections queue

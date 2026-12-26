@@ -119,6 +119,7 @@
            #:request-media-type-p
            #:request-body-unsupported-media-type
            #:request-body-expected-media-type
-           #:request-body-content-type))
+           #:request-body-content-type
+           #:response-body-length))
 
 (in-package #:http-server-protocol)

@@ -217,6 +217,29 @@
         (ok (equal "3" (cdr (assoc "content-length" headers :test #'string-equal))))
         (ok (equal '(1 2 3) (octets-of body)) "string Content-Length: the octets")))))
 
+(deftest h2-head-has-no-body
+  ;; #123: HEADERS with END_STREAM, no DATA; Content-Length as GET has it.
+  (%with-h2 (port)
+    (loop for (path length) in '(("/server" "5") ("/octet-list" "5") ("/string-length" "3")
+                                 ("/head-length" "10") ("/stream-length" "3") ("/ok" nil))
+          do (multiple-value-bind (status body code headers)
+                 (%fetch port path :method "HEAD")
+               (ok (eq :ok status) (format nil "HEAD ~A completes" path))
+               (ok (eql 200 code))
+               (ok (zerop (length body)) (format nil "HEAD ~A: no body ~S" path body))
+               (ok (equal length (cdr (assoc "content-length" headers
+                                             :test #'string-equal)))
+                   (format nil "HEAD ~A: Content-Length ~A" path length))))
+    (let ((length (with-open-file (in (http-server-protocol/tests/raw:contract-file)
+                                      :element-type '(unsigned-byte 8))
+                    (file-length in))))
+      (multiple-value-bind (status body code headers) (%fetch port "/file" :method "HEAD")
+        (ok (eq :ok status))
+        (ok (eql 200 code))
+        (ok (zerop (length body)))
+        (ok (equal (princ-to-string length)
+                   (cdr (assoc "content-length" headers :test #'string-equal))))))))
+
 (deftest h2-path-info-is-decoded
   ;; #114: as the async backend (#98): %XX decoded, + stays, the query raw,
   ;; a bad escape kept as sent.  The h2 client sends the path without its

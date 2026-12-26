@@ -404,20 +404,24 @@ and end the stream."
 (defun %empty-body-p (body)
   (or (null body) (and (consp body) (every (lambda (s) (zerop (length s))) body))))
 
+(defun %head-request-p (stream)
+  (equal (http2/core:get-method stream) "HEAD"))
+
 (defun %send-full-response (stream status headers body connect-p head-sent)
-  "Head + whole BODY.  An empty body ends the stream on the HEADERS frame,
-with Content-Length: 0 where one is allowed."
+  "Head + whole BODY.  An empty body, and any body on HEAD (#123), ends the
+stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
   (%check-list-body body)
   (cond
     (connect-p
      (%send-status-headers stream status headers)
      (funcall head-sent))
-    ((%empty-body-p body)
+    ((or (%empty-body-p body) (%head-request-p stream))
      (%send-status-headers
       stream status
       (if (or (getf headers :content-length) (< status 200) (= status 204) (= status 304))
           headers
-          (list* :content-length 0 headers))
+          (list* :content-length (http-server-protocol:response-body-length body)
+                 headers))
       :end-stream t)
      (funcall head-sent))
     (t
@@ -438,18 +442,24 @@ with Content-Length: 0 where one is allowed."
 (defun %http-responder (stream head-sent)
   (lambda (response)
     (destructuring-bind (status headers &optional (body nil body-p)) response
-      (if body-p
-          (progn (%send-full-response stream status headers body nil head-sent)
-                 nil)
-          (progn
-            (%send-status-headers stream status headers)
-            (funcall head-sent)
-            (let ((out (http2/core:make-transport-output-stream stream nil nil)))
-              (lambda (chunk &key (start 0) end close &allow-other-keys)
-                (%check-chunk chunk)
-                (when chunk
-                  (write-sequence (%octets chunk start end) out))
-                (if close (close out) (force-output out)))))))))
+      (cond
+        (body-p
+         (%send-full-response stream status headers body nil head-sent)
+         nil)
+        ((%head-request-p stream)
+         (%send-status-headers stream status headers :end-stream t)
+         (funcall head-sent)
+         (lambda (chunk &key &allow-other-keys)
+           (%check-chunk chunk)))
+        (t
+         (%send-status-headers stream status headers)
+         (funcall head-sent)
+         (let ((out (http2/core:make-transport-output-stream stream nil nil)))
+           (lambda (chunk &key (start 0) end close &allow-other-keys)
+             (%check-chunk chunk)
+             (when chunk
+               (write-sequence (%octets chunk start end) out))
+             (if close (close out) (force-output out)))))))))
 
 (defun %log-app-error (connection condition late)
   "To the server's log; START binds http2's *LOG-STREAM* to it for the

@@ -118,6 +118,10 @@
   (%with-async (port)
     (check-body-shapes port)))
 
+(deftest async-head-has-no-body
+  (%with-async (port)
+    (check-head-has-no-body port)))
+
 (deftest async-port-0-reports-the-bound-port
   (%with-async (port)
     (ok (plusp port) "SERVER-PORT is the bound port")

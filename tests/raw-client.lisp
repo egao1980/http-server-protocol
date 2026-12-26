@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -115,6 +115,10 @@ no limit)."
 (defun %octets (&rest bytes)
   (coerce bytes '(simple-array (unsigned-byte 8) (*))))
 
+(defun contract-file ()
+  "The file /file serves."
+  (asdf:system-relative-pathname "http-server-protocol" "LICENSE"))
+
 (defun contract-app (env)
   "Clack app exercising the contract, by path:
 /ok          head, two chunks, clean close
@@ -146,6 +150,13 @@ no limit)."
              (list (%octets 1 2 3) "ab")))
       ((string= path "/head-length")
        '(200 (:content-type "text/plain" :content-length 10) ()))
+      ((string= path "/stream-length")
+       (lambda (responder)
+         (let ((w (funcall responder '(200 (:content-type "text/plain"
+                                            :content-length 3)))))
+           (funcall w "abc" :close t))))
+      ((string= path "/file")
+       (list 200 '(:content-type "text/plain") (contract-file)))
       ((string= path "/string-length")
        (list 200 '(:content-type "text/plain" :content-length "3")
              (%octets 1 2 3)))
@@ -521,6 +532,31 @@ a next request, sent after the reply, gets no answer."
   (rove:ok (equal '(200 (:content-type "text/plain" :content-length 10) ())
                   (contract-app '(:path-info "/head-length")))
            "the app's response list is not changed"))
+
+(defun check-head-has-no-body (port)
+  "#123: HEAD gets the head only, whatever the body the app gives (RFC 9110
+9.3.2): a second request on the connection finds its own status line.  A
+streamed body may close the connection instead (Woo)."
+  (loop for (path streamed) in '(("/server") ("/octet-list") ("/string-length")
+                                 ("/file") ("/ok" t) ("/stream-length" t))
+        for text = (raw-exchange port
+                                 (concatenate 'string
+                                              (get-request path :method "HEAD")
+                                              (get-request "/server" :close t)))
+        for rest = (subseq text (or (header-end text) 0))
+        do (rove:ok (eql 0 (search "HTTP/1.1 200" text)) (format nil "HEAD ~A: 200" path))
+           (rove:ok (or (eql 0 (search "HTTP/1.1 200" rest))
+                        (and streamed (string= "" rest)))
+                    (format nil "HEAD ~A: the next reply follows the head ~S" path rest)))
+  (let ((text (raw-exchange port (get-request "/stream-length" :close t
+                                                               :method "HEAD"))))
+    (rove:ok (string= "" (subseq text (or (header-end text) 0)))
+             "HEAD, streamed with a Content-Length: no body"))
+  (dolist (path '("/early" "/bad-list"))
+    (let ((text (raw-exchange port (get-request path :close t :method "HEAD"))))
+      (rove:ok (eql 0 (search "HTTP/1.1 500" text)) (format nil "HEAD ~A: 500" path))
+      (rove:ok (string= "" (subseq text (or (header-end text) 0)))
+               (format nil "HEAD ~A: no body" path)))))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns

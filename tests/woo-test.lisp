@@ -120,6 +120,9 @@
   (deftest woo-body-shapes
     (%with-woo (port)
       (check-body-shapes port)))
+  (deftest woo-head-has-no-body
+    (%with-woo (port)
+      (check-head-has-no-body port)))
 
   ;; #23: TLS settings are honoured or refused, never dropped.
 

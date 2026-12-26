@@ -308,3 +308,7 @@
 (deftest body-shapes
   (%with-streaming-server (port log)
     (check-body-shapes port)))
+
+(deftest head-has-no-body
+  (%with-streaming-server (port log)
+    (check-head-has-no-body port)))
