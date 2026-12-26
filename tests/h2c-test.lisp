@@ -168,6 +168,20 @@ and a host field for each of HOSTS."
             do (ok (equal "Bad Request" (apply #'ask authority hosts))
                    (format nil "400: ~S ~S" authority hosts))))))
 
+(deftest h2-path-forms
+  ;; #108: :path is origin-form (or * on OPTIONS); anything else is malformed.
+  (%with-h2c (port)
+    (loop for (path answer) in '(("/path/a%20b?x=%20?y" "path=/path/a b query=x=%20?y")
+                                 ("/path/a%zz" "path=/path/a%zz query=NIL")
+                                 ("/path/a?" "path=/path/a query=")
+                                 ("/path/a://b/c" "path=/path/a://b/c query=NIL")
+                                 ("http://a.test/path/x" "Bad Request")
+                                 ("path" "Bad Request")
+                                 ("/path/a#b" "Bad Request")
+                                 ("/path/a b" "Bad Request"))
+          do (let ((body (nth-value 1 (%h2c-exchange port path))))
+               (ok (equal answer body) (format nil "~S: ~S" path body))))))
+
 (deftest h2c-listener-http1-contract
   ;; The same app contract as the HTTP/1.1 backends.
   (%with-h2c (port)

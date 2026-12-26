@@ -110,14 +110,16 @@ limit."
   (and (connect-method-p (getf env :request-method))
        (string-equal (env-connect-protocol env) "websocket")))
 
-(defun %split-path-query (path)
+(defun %read-path (method path)
   "The :PATH pseudo-header → :PATH-INFO (percent-decoded, lenient: a bad
 escape stays as sent, + stays) and the raw query string or NIL, as the async
-backend (#98, #114)."
-  (let* ((p (or path "/"))
-         (q (position #\? p)))
-    (values (encoding-protocol:percent-decode (subseq p 0 q) :lenient t)
-            (and q (subseq p (1+ q))))))
+backend (#98, #114).  An HP:HTTP-REQUEST-ERROR (400) unless PATH is origin-form,
+or * on OPTIONS (RFC 9113 8.3.1)."
+  (multiple-value-bind (form raw query) (hp:parse-request-target path)
+    (unless (or (eq form :origin)
+                (and (eq form :asterisk) (equal method "OPTIONS")))
+      (error 'hp:bad-request-line :message ":path is not a path"))
+    (values (encoding-protocol:percent-decode (or raw path) :lenient t) query)))
 
 (defun %request-host (stream)
   "The Host of STREAM's request and its name without the port.  :AUTHORITY stands
@@ -400,7 +402,7 @@ network stream NET, or NIL.  The TLS client certificate (#42) is read once."
          (body (and (not connect-p) (%request-body stream)))
          (server (http2-connect-server (http2/core:get-connection stream)))
          (peer (%peer stream)))
-    (multiple-value-bind (path-info query) (%split-path-query path)
+    (multiple-value-bind (path-info query) (%read-path method path)
       (multiple-value-bind (host server-name) (%request-host stream)
         (setf (gethash "host" headers) host)
         (list :request-method (%method-keyword method)

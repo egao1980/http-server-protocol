@@ -92,8 +92,9 @@ the connection (#132); a lost client is noted in EXCHANGE as a peer error."
     (unless request-method
       (return-from %answer-request
         (values (%refuse link 501 "unknown method") 501)))
-    (multiple-value-bind (kind length)
-        (handler-case (hp:request-body-framing headers)
+    (multiple-value-bind (kind length parts)
+        (handler-case (multiple-value-bind (kind length) (hp:request-body-framing headers)
+                        (values kind length (%read-target request-method target headers)))
           (hp:http-request-error (e)
             (let ((status (hp:request-error-status e)))
               (return-from %answer-request
@@ -107,7 +108,7 @@ the connection (#132); a lost client is noted in EXCHANGE as a peer error."
                                         (srv:log-app-error server (link-logger link)
                                                            condition :late late))
                                       (link-connection-error link)))
-             (env (%make-env :method request-method :target target :version version
+             (env (%make-env :method request-method :target target :parts parts :version version
                              :headers headers :length length
                              :body (%app-body link exchange body)
                              :scheme (link-scheme link)
