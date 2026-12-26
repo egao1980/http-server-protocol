@@ -158,6 +158,10 @@ The same on every backend (#134, #108):
 - HTTP/2: no name, or a Host field naming another server than `:authority`, is `400`; the app is not called.
 - Async and HTTP/2 answer `400` to a target or Host that does not parse (http-protocol's `parse-request-target`, `parse-host-field`).
 
+## Reading a request header (0.15.0, #145)
+
+`(request-header env "Mcp-Session-Id")` → the value or NIL, the name in any case. `:headers` of every backend is an `equal` hash table with lowercase names; the reader also takes an alist, for hand-built envs.
+
 ## Repeated HTTP/2 request headers
 
 On a backend stream, `http2-stream-request-header-list` returns ordinary
@@ -255,6 +259,7 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-protocol` 0.15.0: `request-header` (#145).
 - `http-server-backend-hunchentoot` 0.10.1: over TLS, `:read-timeout` ends silent clients and slow handshakes, 408 for a stopped body, `stop` ends idle workers (#140, security). On Windows the read timeout works over cleartext too (#144).
 - `http-server-backend-async` 0.4.1: over TLS, 408 for a stopped body (#141); no close_notify after a late app error (#137).
 - `http-server-backend-woo` 0.10.1: needs woo 0.12.3: close_notify at the end of a TLS connection (#137), no chunks for an HTTP/1.0 client (#138).

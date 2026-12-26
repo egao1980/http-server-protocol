@@ -52,6 +52,15 @@ NIL: no limit.")
 (defun %character-stream-p (stream)
   (subtypep (stream-element-type stream) 'character))
 
+(defun request-header (env name)
+  "The value of request header NAME (any case) in Clack ENV, or NIL (0.15.0).
+Every backend's :HEADERS is an EQUAL hash table with lowercase names; an alist,
+names in any case, is taken from hand-built envs."
+  (let ((headers (getf env :headers)))
+    (if (hash-table-p headers)
+        (values (gethash (string-downcase name) headers))
+        (cdr (assoc name headers :test #'string-equal)))))
+
 (defun %content-length (env)
   (let ((length (getf env :content-length)))
     (and (typep length '(integer 0)) length)))
