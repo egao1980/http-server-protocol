@@ -266,3 +266,21 @@ Content-Length of body), or signals."
                "no worker outlives STOP"))
       (srv:stop server)
       (close tls :abort t))))
+
+(deftest worker-cap-over-tls-answers-503
+  (let ((server (srv:serve #'contract-app
+                           :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                           :ssl-cert (%cert "server.crt") :ssl-key (%cert "server.key")
+                           :backend (http-server-backend-hunchentoot:make-hunchentoot-backend
+                                     :max-thread-count 2 :max-accept-count 3)))
+        (idle '()))
+    (unwind-protect
+         (progn
+           (dotimes (i 2)
+             (push (io-socket:tls-connect "127.0.0.1" (srv:server-port server)
+                                          :read-timeout 5 :verify nil)
+                   idle))
+           (let ((text (raw-exchange (srv:server-port server) "" :timeout 4 :tls t)))
+             (ok (eql 0 (search "HTTP/1.1 503" text)) (format nil "503: ~S" text))))
+      (dolist (tls idle) (close tls :abort t))
+      (srv:stop server))))

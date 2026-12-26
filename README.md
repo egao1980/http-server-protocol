@@ -255,7 +255,7 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
-- `http-server-backend-hunchentoot` 0.10.1: over TLS, `:read-timeout` ends silent clients and slow handshakes, 408 for a stopped body, `stop` ends idle workers (#140, security).
+- `http-server-backend-hunchentoot` 0.10.1: over TLS, `:read-timeout` ends silent clients and slow handshakes, 408 for a stopped body, `stop` ends idle workers (#140, security). On Windows the read timeout works over cleartext too (#144).
 - `http-server-backend-async` 0.4.1: over TLS, 408 for a stopped body (#141); no close_notify after a late app error (#137).
 - `http-server-backend-woo` 0.10.1: needs woo 0.12.3: close_notify at the end of a TLS connection (#137), no chunks for an HTTP/1.0 client (#138).
 - `http-server-http1` 0.2.1: `serve-connection` returns `:aborted` after a late app error (#137).
