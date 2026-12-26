@@ -25,6 +25,12 @@ jobs:
       system: http-server-protocol
       os-json: ${{ inputs.os-json || '["ubuntu-latest","macos-latest","windows-latest"]' }}
 
+  test-async:
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      system: http-server-backend-async
+      os-json: ${{ inputs.os-json || '["ubuntu-latest","macos-latest","windows-latest"]' }}
+
   test-http2:
     if: ${{ !inputs.os-json }}
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main

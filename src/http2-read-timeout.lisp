@@ -24,15 +24,18 @@
         (pushnew connection (%waiting-connections server)))
       (%reset-stalled connection))))
 
+(defun %unwatch-connection (server connection)
+  (stack-concurrency:with-lock ((%waiting-lock server))
+    (setf (%waiting-connections server)
+          (remove connection (%waiting-connections server)))))
+
 (defun %body-ended (stream)
   (let* ((connection (http2/core:get-connection stream))
          (server (http2-connect-server connection)))
     (when (member stream (%waiting-streams connection))
       (setf (%waiting-streams connection) (remove stream (%waiting-streams connection)))
       (unless (%waiting-streams connection)
-        (stack-concurrency:with-lock ((%waiting-lock server))
-          (setf (%waiting-connections server)
-                (remove connection (%waiting-connections server))))))))
+        (%unwatch-connection server connection)))))
 
 (defmethod http2/core:close-http2-stream :before ((stream http2-connect-stream) reason)
   (declare (ignore reason))
@@ -76,7 +79,11 @@ that also carries a CONNECT tunnel is left alone."
       (http-server-protocol:log-server-event
        server :warn +logger+ "request body stalled; connection closed"
        :peer-addr (first peer) :peer-port (second peer))
-      (handler-case (usocket:socket-shutdown (getf (cddr peer) :socket) :io)
+      (handler-case
+          (progn
+            (usocket:socket-shutdown (getf (cddr peer) :socket) :io)
+            ;; The reader may still be unwinding on Windows.
+            (%unwatch-connection server connection))
         ((or stream-error usocket:socket-condition) () nil)))))
 
 (defun %start-watcher (server)
