@@ -211,7 +211,7 @@ notes each client's address (#41)."))
   "The connection's stream when the client speaks HTTP/2.  An HTTP/1.1 client is
 served here, then the connection ends."
   (let ((stream (make-instance 'cleartext-stream
-                               :socket socket :stream (usocket:socket-stream socket)))
+                               :socket socket :stream (io-socket:wrap-socket socket)))
         (http2-p nil))
     (%note-peer stream socket)
     (unwind-protect
@@ -230,7 +230,7 @@ served here, then the connection ends."
          (address (first peer))
          (port (second peer)))
     (when (%read-timeout server)
-      (setf (usocket:socket-option (%socket stream) :receive-timeout)
+      (setf (io-socket:deadline-stream-read-timeout (%stream stream))
             (%read-timeout server)))
     (stack-log:with-context (:peer-addr address :peer-port port)
       (http-server-http1:serve-connection

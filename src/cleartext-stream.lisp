@@ -62,6 +62,6 @@ to the first octet that differs, so a short HTTP/1.1 request is not waited on."
   (declare (ignore abort))
   (when (open-stream-p stream)
     ;; A client that hung up first is no error here.
-    (handler-case (usocket:socket-close (%socket stream))
+    (handler-case (close (%stream stream))
       ((or stream-error usocket:socket-condition) () nil)))
   (call-next-method))

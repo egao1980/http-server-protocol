@@ -56,44 +56,39 @@ VALUE as plain ASCII octets (RFC 7541 6.2.2)."
 STATUS-SEEN-P is true when a HEADERS frame came on stream 1 and BODY-TEXT
 is the DATA of stream 1 up to END_STREAM.  NIL when the reply did not
 come within TIMEOUT seconds."
-  (let ((socket (usocket:socket-connect "127.0.0.1" port
-                                        :element-type '(unsigned-byte 8)
-                                        :timeout timeout)))
-    (unwind-protect
-         (let ((stream (usocket:socket-stream socket))
-               (headers-p nil)
-               (body (make-string-output-stream))
-               (deadline (+ (get-internal-real-time)
-                            (* timeout internal-time-units-per-second))))
-           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code +h2c-preface+)
-                           stream)
-           (write-sequence (%h2-frame 4 0 0 #()) stream)
-           (write-sequence (%h2-frame 1 #x05 1 (%h2c-get-headers path)) stream)
-           (force-output stream)
-           (loop
-             (when (> (get-internal-real-time) deadline)
-               (return nil))
-             (unless (usocket:wait-for-input socket :timeout 1 :ready-only t)
-               (return nil))
-             (destructuring-bind (&optional type flags id payload)
-                 (%read-h2-frame stream)
-               (cond ((null type) (return nil))
-                     ;; SETTINGS from the server: acknowledge it.
-                     ((and (= type 4) (zerop (logand flags 1)))
-                      (write-sequence (%h2-frame 4 1 0 #()) stream)
-                      (force-output stream))
-                     ((and (= type 1) (= id 1))
-                      (setf headers-p t)
-                      (when (logtest flags 1)
-                        (return (values t ""))))
-                     ((and (= type 0) (= id 1))
-                      (write-string (map 'string #'code-char payload) body)
-                      (when (logtest flags 1)
-                        (return (values headers-p
-                                        (get-output-stream-string body)))))
-                     ;; RST_STREAM or GOAWAY: no reply.
-                     ((member type '(3 7)) (return nil))))))
-      (usocket:socket-close socket))))
+  ;; Read the buffered stream itself. A socket readiness probe can miss a
+  ;; second frame already buffered by the first read on Windows.
+  (handler-case
+      (with-open-stream (stream (io-socket:socket-connect "127.0.0.1" port
+                                                          :connect-timeout timeout))
+        (io-socket:with-io-deadline (timeout)
+          (let ((headers-p nil)
+                (body (make-string-output-stream)))
+            (write-sequence (map '(vector (unsigned-byte 8)) #'char-code +h2c-preface+)
+                            stream)
+            (write-sequence (%h2-frame 4 0 0 #()) stream)
+            (write-sequence (%h2-frame 1 #x05 1 (%h2c-get-headers path)) stream)
+            (force-output stream)
+            (loop
+              (destructuring-bind (&optional type flags id payload)
+                  (%read-h2-frame stream)
+                (cond ((null type) (return nil))
+                      ;; SETTINGS from the server: acknowledge it.
+                      ((and (= type 4) (zerop (logand flags 1)))
+                       (write-sequence (%h2-frame 4 1 0 #()) stream)
+                       (force-output stream))
+                      ((and (= type 1) (= id 1))
+                       (setf headers-p t)
+                       (when (logtest flags 1)
+                         (return (values t ""))))
+                      ((and (= type 0) (= id 1))
+                       (write-string (map 'string #'code-char payload) body)
+                       (when (logtest flags 1)
+                         (return (values headers-p
+                                         (get-output-stream-string body)))))
+                      ;; RST_STREAM or GOAWAY: no reply.
+                      ((member type '(3 7)) (return nil))))))))
+    (io-socket:io-timeout () nil)))
 
 (defmacro %with-h2c ((port) &body body)
   "Serve CONTRACT-APP on the http2 backend with no certificate: cleartext."
