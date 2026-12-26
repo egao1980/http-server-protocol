@@ -1,4 +1,4 @@
-(in-package #:http-server-backend-async)
+(in-package #:http-server-http1)
 
 ;;; Request head (from http-protocol's READ-REQUEST-HEAD) -> Clack env, and
 ;;; the unread-body rule.  No socket, task or loop code here.

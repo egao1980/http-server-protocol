@@ -86,8 +86,6 @@ response is done when its function returns."
                  :max-workers (%backend-max-workers backend)
                  :read-timeout (%backend-read-timeout backend)))
 
-(defparameter +logger+ "HTTP-SERVER-BACKEND-ASYNC" "The logger of this backend's lines (#122).")
-
 (defun %log (server level message &rest fields)
   "One log line of this backend (LOG-SERVER-EVENT)."
   (apply #'http-server-protocol:log-server-event server level +logger+ message fields))

@@ -1,4 +1,4 @@
-(in-package #:http-server-backend-async)
+(in-package #:http-server-http1)
 
 ;;; Clack response -> HTTP/1.1 wire through http-protocol (README "Response
 ;;; errors", #19).  No socket, task or loop code here: the file can move
@@ -8,17 +8,14 @@
   '(500 (:content-type "text/plain") ("Internal Server Error"))
   "The 500 every backend sends for an app error before the head.")
 
-(deftype %connection-error ()
-  "What ends one connection: its peer, the network, TLS or a timeout."
-  '(or stream-error io:io-socket-error cl-stack-ssl:cl+ssl-error))
-
-(defstruct (exchange (:constructor make-exchange (stream version method close log)))
+(defstruct (exchange (:constructor make-exchange (stream version method close log connection-error)))
   "One request's response on a connection."
   (stream nil :read-only t)             ; binary output stream of the connection
   (version nil :read-only t)            ; the request's :HTTP/1.0 or :HTTP/1.1
   (method nil :read-only t)             ; the request method, a string
   (close nil)                           ; true: Connection: close, then close
   (log nil :read-only t)                ; function of (message &rest fields)
+  (connection-error nil :read-only t)
   (head-sent nil)
   (status nil)                          ; the status sent, once the head is out
   (body nil)                            ; streamed body stream, or NIL
@@ -71,10 +68,11 @@ out; the app's Connection: close closes EXCHANGE."
                          :expected-type '(or string (vector (unsigned-byte 8))))))
 
 (defun %on-wire (exchange thunk)
-  "Call THUNK, a write to the client.  A %CONNECTION-ERROR in it is the
+  "Call THUNK, a write to the client.  A connection error in it is the
 peer's (#98): noted in EXCHANGE so %RESPOND does not log it as the app's."
-  (handler-bind ((%connection-error
-                   (lambda (e) (setf (exchange-peer-error exchange) e))))
+  (handler-bind ((error (lambda (e)
+                          (when (typep e (exchange-connection-error exchange))
+                            (setf (exchange-peer-error exchange) e)))))
     (funcall thunk)))
 
 (defun %write-head (exchange status fields)
