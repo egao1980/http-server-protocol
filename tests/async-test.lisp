@@ -85,6 +85,8 @@
                   do (sleep 0.02))
             (ok (= 1 (count-of "request refused" text)) text)
             (ok (search status text) text)
+            (ok (search " HTTP-SERVER-BACKEND-ASYNC - " text)
+                (format nil "the logger is the library (#122): ~A" text))
             (ok (search "peer-addr=127.0.0.1" text) text)))))))
 
 (deftest async-empty-503-keeps-empty-body

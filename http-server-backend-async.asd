@@ -14,7 +14,7 @@
                "event-protocol"
                "event-backend-libuv"
                (:version "concurrency-protocol" "0.1.0")
-               (:version "log-protocol" "0.1.4")
+               (:version "log-protocol" "0.3.0")
                (:version "telemetry-protocol" "0.5.0"))
   :serial t
   :pathname "src/backend-async"

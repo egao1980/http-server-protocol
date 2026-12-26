@@ -92,17 +92,14 @@ response is done when its function returns."
 
 (defun %log (server level message &rest fields)
   "One log-protocol line at LEVEL (:debug :info :warn :error) with MESSAGE and
-FIELDS (a plist) plus the server port.  With SERVE's :LOG stream the line goes
-there; otherwise to the global log-protocol backend.  The connection's
-context (peer, method, target, trace) comes from STACK-LOG:WITH-CONTEXT."
+FIELDS (a plist) plus the server port, this package as the logger (#122).
+With SERVE's :LOG stream the line goes there; otherwise to the global
+log-protocol backend.  The connection's context (peer, method, target, trace)
+comes from STACK-LOG:WITH-CONTEXT."
   (let ((fields (list* :server-port (server-port server) fields))
         (backend (%log-backend server)))
     (flet ((emit ()
-             (ecase level
-               (:debug (apply #'stack-log:debug message fields))
-               (:info (apply #'stack-log:info message fields))
-               (:warn (apply #'stack-log:warn message fields))
-               (:error (apply #'stack-log:log-error message fields)))))
+             (stack-log:log-record level "HTTP-SERVER-BACKEND-ASYNC" message fields)))
       (if backend
           (cc:with-lock ((%log-lock server))
             (let ((stack-log:*log-backend* backend))
