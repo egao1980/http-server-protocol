@@ -11,15 +11,16 @@
 (defvar *log* nil "The server's :log stream during a test.")
 
 (defmacro %with-async ((port &rest serve-args) &body body)
+  ;; SERVE-ARGS first: the leftmost of two equal keywords counts.
   `(let ((server nil))
      (setf *log* (make-string-output-stream))
      (unwind-protect
           (let ((,port (progn
                          (setf server (srv:serve #'contract-app
+                                                 ,@serve-args
                                                  :host "127.0.0.1" :port 0
                                                  :log *log*
-                                                 :backend (async:make-async-backend)
-                                                 ,@serve-args))
+                                                 :backend (async:make-async-backend)))
                          (srv:server-port server))))
             ,@body)
        (when server (srv:stop server)))))
@@ -113,6 +114,12 @@
     (dolist (path '("/close" "/close-stream"))
       (testing path (check-connection-close port path)))))
 
+(deftest async-client-connection-close-closes
+  (%with-async (port) (check-client-close port)))
+
+(deftest async-server-name-and-port
+  (%with-async (port) (check-server-name port)))
+
 (deftest async-bad-framing-is-400-and-close
   (%with-async (port)
     (check-bad-framing port)))
@@ -138,6 +145,10 @@
     (check-short-body port)
     (check-bodyless-status port)
     (check-odd-requests port)))
+
+(deftest async-body-timeout-is-408
+  (%with-async (port :backend (async:make-async-backend :read-timeout 0.5))
+    (check-body-timeout port #'%logged)))
 
 (deftest async-foreground-start-blocks-until-stop
   (check-foreground-start
@@ -211,6 +222,32 @@
            (ok (equal "path=/a%zz query=NIL" (body "/a%zz")))
            (ok (equal "path=/p q query=NIL" (body "http://localhost/p%20q"))))
       (srv:stop server))))
+
+(deftest async-target-and-host-forms
+  ;; #108, RFC 9112 3.2: the name in an absolute-form target replaces the Host
+  ;; field; a target or Host that does not parse is 400.
+  (%with-async (port)
+    (flet ((ask (line host)
+             (raw-exchange port (format nil "~A HTTP/1.1~A~C~CHost: ~A~C~CConnection: close~C~C~C~C"
+                                        line "" #\Return #\Newline host #\Return #\Newline
+                                        #\Return #\Newline #\Return #\Newline))))
+      (loop for (line host answer)
+              in '(("GET http://b.test:81/host" "localhost" "name=b.test port=~D host=b.test:81")
+                   ("GET /host" "[::1]:81" "name=[::1] port=~D host=[::1]:81")
+                   ("GET /host" "" "name=127.0.0.1 port=~D host=")
+                   ("GET http://b.test?q" "b.test" "partial ")
+                   ("OPTIONS *" "b.test" "partial ")
+                   ("GET /path/a://b/c?d?e" "b.test" "path=/path/a://b/c query=d?e"))
+            do (let ((reply (ask line host)))
+                 (ok (search (format nil answer port) reply) (format nil "~A: ~A" line reply))))
+      (loop for (line host) in '(("GET host" "b.test")
+                                 ("GET /host#x" "b.test")
+                                 ("GET http://user@b.test/host" "b.test")
+                                 ("GET /host" "a b")
+                                 ("GET /host" "user@b.test")
+                                 ("GET /host" "b.test:x"))
+            do (ok (eql 0 (search "HTTP/1.1 400" (ask line host)))
+                   (format nil "400: ~A, Host: ~A" line host))))))
 
 (defun %endless-app (env)
   "Streams 64 KiB chunks until the write fails (at most 10 s)."

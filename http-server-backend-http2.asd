@@ -1,11 +1,13 @@
 (defsystem "http-server-backend-http2"
-  :version "0.12.2"
+  :version "0.13.0"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "concurrency-protocol" "0.1.0")
-               (:version "http-server-protocol" "0.13.0")
-               (:version "http-server-http1" "0.1.0")
+               (:version "http-server-protocol" "0.14.0")
+               (:version "http-server-http1" "0.2.0")
+               ;; 0.14.0 exports PARSE-REQUEST-TARGET and PARSE-HOST-FIELD (#134, #108)
+               (:version "http-protocol" "0.14.0")
                ;; first: the stack's OpenSSL for http2's cl+ssl; peer certificates
                (:version "cl-stack-ssl" "3.5.9.10")
                ;; 2.2.1 exports GET-SETTINGS, VANILLA-SERVER-CONNECTION and the

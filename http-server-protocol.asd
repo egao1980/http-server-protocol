@@ -1,5 +1,5 @@
 (defsystem "http-server-protocol"
-  :version "0.13.0"
+  :version "0.14.0"
   :description "CLOS HTTP server protocol for cl-stack (Clack app contract, named routes)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -7,7 +7,8 @@
                (:version "mime-protocol" "0.4.0")
                (:version "concurrency-protocol" "0.1.0")
                (:version "log-protocol" "0.3.0")
-               (:version "telemetry-protocol" "0.5.1"))
+               (:version "telemetry-protocol" "0.5.1")
+               "trivial-gray-streams")
   :properties
   (:cl-repo
    (:ci (:with ("http-server-backend-hunchentoot" "rove" "usocket")

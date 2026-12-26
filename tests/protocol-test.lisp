@@ -17,6 +17,18 @@
                    do (write-line line out))))
       (ignore-errors (usocket:socket-close sock)))))
 
+(deftest-parametrize connection-close-token
+    ((value expected)
+     (nil nil)
+     ("" nil)
+     ("close" t)
+     ("Close" t)
+     ("keep-alive, close" t)
+     ("x-other ,	CLOSE" t)
+     ("not-closed" nil)
+     ("keep-alive" nil))
+  (ok (eq expected (srv:connection-close-p value))))
+
 (defun %echo-app (env)
   (declare (ignore env))
   '(200 (:content-type "text/plain") ("ok")))

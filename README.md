@@ -95,6 +95,8 @@ An app may answer without reading the request body (an early 413, a 404). The ne
 | Woo | Woo reads the whole body before the app runs | sent once; the connection closes after the reply |
 | HTTP/2 | each stream frames its own body: nothing leaks | dropped (connection headers are not allowed on HTTP/2); the stream ends as usual |
 
+A client that asks for it (`Connection: close`, or HTTP/1.0) gets the same close after the reply, streamed or not (#130). `(connection-close-p value)` is true when a `Connection` field value has the `close` option.
+
 Woo answers a request pipelined right after a chunked body from fast-http 0.3.1 on (#36).
 
 ## Query string
@@ -137,9 +139,20 @@ Each request runs in a telemetry-protocol server span `http.server.request` with
 
 ### Read timeout (#62)
 
-`(make-http2-server-backend :read-timeout 20)` (the default; NIL: none): seconds a client may send nothing in the middle of a request body. Its stream gets `RST_STREAM CANCEL`; when the whole connection is silent it is closed. For HTTP/1.1 on a cleartext listener it is the idle time of the connection. One `warn` line each on HTTP/2. The same key on `make-async-backend`.
+`(make-http2-server-backend :read-timeout 20)` (the default; NIL: none): seconds a client may send nothing in the middle of a request body. Its stream gets `RST_STREAM CANCEL`; when the whole connection is silent it is closed. For HTTP/1.1 on a cleartext listener it is the idle time of the connection. One `warn` line each on HTTP/2. The same key on `make-async-backend` and `make-hunchentoot-backend` (20 by default).
+
+A body that stops arriving signals `request-body-timeout` where the app reads it. An app that does not handle it gets `408 Request Timeout` and `Connection: close` from the server (#132). Known gaps, over TLS: async closes without the 408 (#141), Hunchentoot has no read timeout (#140). `(make-request-body-stream source on-error)` is the wrapper backends use for it.
 
 `start` with `:background nil` returns after `stop` from another thread, on every backend (#125). A backend whose own loop does not block calls `wait-until-stopped`.
+
+## Host and server port
+
+The same on every backend (#134, #108):
+
+- `:server-name` is the name the client asked for, without the port. `:server-port` is the port the server listens on, whatever the client sent.
+- `host` in `:headers` is what a Host check reads. HTTP/2: the `:authority` (RFC 9113 8.3.1). HTTP/1.1 on async and the cleartext listener: the Host field, or the authority of an absolute-form target (RFC 9112 3.2.2).
+- HTTP/2: no name, or a Host field naming another server than `:authority`, is `400`; the app is not called.
+- Async and HTTP/2 answer `400` to a target or Host that does not parse (http-protocol's `parse-request-target`, `parse-host-field`).
 
 ## Repeated HTTP/2 request headers
 
@@ -147,7 +160,7 @@ On a backend stream, `http2-stream-request-header-list` returns ordinary
 request fields as an alist in arrival order. Two `x-tag` values appear as
 two pairs. Treat the pairs as read-only. Pseudo-headers are separate.
 For a single lookup, `http2-stream-request-headers` still returns a hash
-table containing the last value for each name.
+table containing the last value for each name, with `host` set from `:authority`.
 
 The `:protocol` pseudo-header (RFC 8441) is the env's `:protocol`, read with `env-connect-protocol`. A client field named `protocol` is an ordinary header (#126).
 
@@ -176,6 +189,7 @@ Read it with the protocol's reader, once:
 |---|---|---|
 | `request-body-too-large` (`request-body-limit`, `request-body-length`) | 413 | over `:max-bytes` |
 | `request-body-incomplete` (`request-body-length`, `request-body-received`) | 400 | stream ends before `:content-length` |
+| `request-body-timeout` | 408 | the client stopped sending; every backend with a read timeout |
 | `request-body-decode-error` (`request-body-charset`, `http-server-error-cause`) | 400 | not valid in its charset; restart `use-value` |
 | `request-body-unknown-charset` (a decode error) | 415 | charset encoding-protocol does not know |
 
@@ -233,10 +247,17 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 - One port, two protocols: a connection that starts with the HTTP/2 preface (prior knowledge, RFC 9113 3.3) is HTTP/2; any other is HTTP/1.1, with the same app and contract. No `Upgrade: h2c` (RFC 9113 dropped it).
 - `:url-scheme` is `"http"`; `:remote-addr` / `:remote-port` are the client's.
 - One of `:ssl-cert` / `:ssl-key` alone, or a client CA without them, is a start error.
-- HTTP/1.1 comes from the system `http-server-http1`: `(serve-connection server stream &key logger scheme remote-addr remote-port extra connection-error stop-p busy)` answers the requests on any binary stream. The async backend uses it too.
+- HTTP/1.1 comes from the system `http-server-http1`: `(serve-connection server stream &key logger scheme remote-addr remote-port extra connection-error read-timeout-p stop-p busy)` answers the requests on any binary stream. The async backend uses it too.
 
 ## Changes
 
+- `http-server-protocol` 0.14.0: `connection-close-p` (#130), `request-body-timeout` and `make-request-body-stream` (#132).
+- `http-server-http1` 0.2.0: `:read-timeout-p` on `serve-connection`, 408 for a stopped body (#132); 400 for a bad target or Host, absolute-form replaces Host (#108).
+- `http-server-backend-async` 0.4.0: both of these.
+- `http-server-backend-http2` 0.13.0: `host` in the env comes from `:authority`, a differing or missing name is 400, `:server-port` is the listener's (#134, security); `:path` must be a path (#108); 408 on the cleartext listener (#132).
+- `http-server-backend-hunchentoot` 0.10.0: `:read-timeout` on `make-hunchentoot-backend`, 408 for a stopped body (#132); `:server-port` is the listener's (#134).
+- `http-server-backend-woo` 0.10.0: a streamed reply closes the connection when the client asked for it (#130); `:server-port` is the listener's (#134).
+- `http-server-backend-async` 0.3.1, `http-server-backend-http2` 0.12.2: stop and wake run with the loop's owner (#135); cleartext reads go through io-socket deadlines (#139).
 - `http-server-protocol` 0.13.0: `with-request-span`, `note-response-status`, `log-app-error`, `log-refused-request`, `log-server-event` (#128). Depends on log-protocol and telemetry-protocol. `:log` NIL means the global log-protocol backend.
 - `http-server-http1` 0.1.0: new system, the HTTP/1.1 connection code of the async backend (#97).
 - `http-server-backend-http2` 0.12.1: compiles without a warning (0.12.0: `+logger+` used before its definition).

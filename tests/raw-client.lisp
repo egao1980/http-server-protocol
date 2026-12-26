@@ -8,7 +8,7 @@
            #:check-streaming-ok #:check-late-abort #:check-early-500
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
-           #:check-connection-close #:check-bad-framing #:check-server-header
+           #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
            #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption))
 
@@ -31,9 +31,12 @@ function of the text so far) is true.
 Stops at EOF, at TIMEOUT seconds, or when UNTIL (a function of the text
 so far) is true.  Returns (values text closed-p).
 Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
-  (let* ((sock (usocket:socket-connect "127.0.0.1" port
+  (let* (
+         ;; :TIMEOUT is the read timeout too: past the deadline, or the reader
+         ;; would take a silent open connection for a closed one.
+         (sock (usocket:socket-connect "127.0.0.1" port
                                        :element-type '(unsigned-byte 8)
-                                       :timeout timeout))
+                                       :timeout (+ timeout 5)))
          (stream (usocket:socket-stream sock))
          (lock (stack-concurrency:make-lock))
          (out (make-array 0 :element-type '(unsigned-byte 8)
@@ -254,6 +257,15 @@ error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
          (list 200 (list :content-type "text/plain")
                (list (echo-summary body (getf env :content-type)
                                    (getf env :content-length))))))
+      ((string= path "/own-body-error")
+       (handler-case (progn (read-request-body env) '(200 () ("read")))
+         (http-server-protocol:request-body-error (c)
+           (http-server-protocol:request-body-error-response c))))
+      ((string= path "/host")
+       (list 200 (list :content-type "text/plain")
+             (list (format nil "name=~A port=~A host=~A" (getf env :server-name)
+                           (getf env :server-port)
+                           (gethash "host" (getf env :headers))))))
       ((string= path "/text")
        (let ((text (http-server-protocol:request-body-text env :max-bytes nil)))
          (list 200 (list :content-type "text/plain")
@@ -490,6 +502,28 @@ a next request, sent after the reply, gets no answer."
       (rove:ok (= 1 (count-of "HTTP/1.1" text)) "second request not served")
       (rove:ok closed-p "server closes the connection"))))
 
+(defun check-client-close (port)
+  "#130: the server closes after its reply when the request says Connection:
+close (RFC 9112 9.6), alone or in a list of tokens, whether the reply has a
+length (/server) or is streamed (/ok); otherwise the connection stays open."
+  (flet ((request (path connection)
+           (format nil "GET ~A HTTP/1.1~AHost: 127.0.0.1~A~@[Connection: ~A~]~A~A"
+                   path (%crlf) (%crlf) connection
+                   (if connection (%crlf) "") (%crlf))))
+    (loop for (path done) in '(("/ok" "done") ("/server" "named"))
+          do (dolist (connection '("close" "x-other, Close"))
+               (multiple-value-bind (text closed-p)
+                   (raw-exchange port (request path connection) :timeout 4)
+                 (rove:ok (search done text)
+                          (format nil "~A, Connection: ~A: whole reply" path connection))
+                 (rove:ok closed-p "then closed")))
+             (let ((text (raw-exchange
+                          port (request path nil)
+                          :then-send (get-request "/close" :close t)
+                          :then-when (lambda (s) (search done s)))))
+               (rove:ok (= 2 (count-of "HTTP/1.1 200" text))
+                        (format nil "~A: kept open without it" path))))))
+
 ;;; Request framing (#57, RFC 9112 6.3): a request whose length the server
 ;;; cannot tell for sure is refused with 400 and the connection is closed;
 ;;; the app never sees it, nor what follows on the connection.
@@ -679,6 +713,15 @@ is not chunked."
         (rove:ok (string= "" (subseq text (or (header-end text) 0)))
                  (format nil "~A: no body" path))))))
 
+(defun check-server-name (port)
+  "#134: :SERVER-NAME is the name the client asked for, :SERVER-PORT the port
+the server listens on, and the Host field reaches the app as sent."
+  (let ((text (raw-exchange port (format nil "GET /host HTTP/1.1~AHost: Example.test:81~AConnection: close~A~A"
+                                         (%crlf) (%crlf) (%crlf) (%crlf)))))
+    (rove:ok (search (format nil "name=Example.test port=~D host=Example.test:81" port)
+                     text)
+             text)))
+
 (defun check-odd-requests (port)
   "#116: an escape past U+10FFFF is the app's to judge, in path and query; a
 method is case-sensitive (RFC 9110 9.1), so get is not GET."
@@ -695,6 +738,33 @@ method is case-sensitive (RFC 9110 9.1), so get is not GET."
              "get: no software name"))
   (rove:ok (search "method=:GET" (raw-exchange port (get-request "/method" :close t)))
            "GET is :GET"))
+
+(defun %stalled-put (path chunked)
+  "The head of a PUT and three octets of its body; the rest never comes."
+  (format nil "PUT ~A HTTP/1.1~AHost: 127.0.0.1~A~A~A~A~Aabc"
+          path (%crlf) (%crlf)
+          (if chunked "Transfer-Encoding: chunked" "Content-Length: 10")
+          (%crlf) (%crlf) (if chunked (format nil "A~A" (%crlf)) "")))
+
+(defun check-body-timeout (port text-fn)
+  "#132: a client that stops inside a request body gets 408 (RFC 9110 15.5.9)
+and the connection closes; it is no app error.  The server on PORT has a
+read timeout well under 4 s.  TEXT-FN gives the new log text."
+  (funcall text-fn)
+  (dolist (path '("/echo" "/own-body-error"))
+    (dolist (chunked '(nil t))
+      (multiple-value-bind (text closed-p)
+          (raw-exchange port (%stalled-put path chunked) :timeout 4)
+        (rove:testing (format nil "~A, chunked ~A" path chunked)
+          (rove:ok (eql 0 (search "HTTP/1.1 408" text)) (format nil "408: ~S" text))
+          (rove:ok (= 1 (count-of "HTTP/1.1" text)) "one reply")
+          (rove:ok (member "connection: close" (%head-lines text) :test #'string=)
+                   "it says close")
+          (rove:ok closed-p "closed")
+          (when (string= path "/own-body-error")
+            (rove:ok (search "stopped sending" text) "the app's own answer"))))))
+  (let ((log (funcall text-fn)))
+    (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns

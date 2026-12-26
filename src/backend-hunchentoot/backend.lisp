@@ -59,6 +59,8 @@ clack-handler-hunchentoot 0.5.0)"
                      :reader backend-max-thread-count)
    (max-accept-count :initarg :max-accept-count :initform nil
                      :reader backend-max-accept-count)
+   (read-timeout :initarg :read-timeout :initform 20
+                 :reader backend-read-timeout)
    (ssl-client-ca :initarg :ssl-client-ca :initform nil
                   :reader backend-ssl-client-ca)
    (ssl-client-verify :initarg :ssl-client-verify :initform nil
@@ -78,6 +80,7 @@ router route with :CLIENT-CERT :REQUIRED answers 403)."))
    (ssl-cert :initarg :ssl-cert :initform nil :reader %ssl-cert)
    (ssl-key :initarg :ssl-key :initform nil :reader %ssl-key)
    (backlog :initarg :backlog :initform nil :reader %backlog)
+   (read-timeout :initarg :read-timeout :initform 20 :reader %read-timeout)
    (taskmaster-args :initarg :taskmaster-args :initform nil
                     :reader %taskmaster-args)
    (ssl-client-ca :initarg :ssl-client-ca :initform nil :reader %ssl-client-ca)
@@ -85,14 +88,17 @@ router route with :CLIENT-CERT :REQUIRED answers 403)."))
                       :reader %ssl-client-verify)))
 
 (defun make-hunchentoot-backend (&key max-thread-count max-accept-count ssl-client-ca
-                                   (ssl-client-verify (and ssl-client-ca :required)))
+                                   (ssl-client-verify (and ssl-client-ca :required))
+                                   (read-timeout 20))
   "MAX-THREAD-COUNT, MAX-ACCEPT-COUNT: the worker cap (see HUNCHENTOOT-BACKEND).
 Hunchentoot counts the new connection too: MAX-ACCEPT-COUNT must exceed
 MAX-THREAD-COUNT.  SSL-CLIENT-CA: CA file for mutual TLS (needs :SSL-CERT and
 :SSL-KEY on SERVE).  SSL-CLIENT-VERIFY: :REQUIRED or :OPTIONAL (see
-HUNCHENTOOT-BACKEND)."
+HUNCHENTOOT-BACKEND).  READ-TIMEOUT: seconds a client may send nothing, between
+requests or inside one, and take nothing of a reply; NIL: no limit."
   (check-type max-thread-count (or null (integer 1)))
   (check-type ssl-client-verify (member nil :optional :required))
+  (check-type read-timeout (or null (real (0))))
   (when (and ssl-client-verify (null ssl-client-ca))
     (error 'http-server-start-error
            :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
@@ -104,6 +110,7 @@ HUNCHENTOOT-BACKEND)."
   (make-instance 'hunchentoot-backend
                  :max-thread-count max-thread-count
                  :max-accept-count max-accept-count
+                 :read-timeout read-timeout
                  :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
                  :ssl-client-verify ssl-client-verify))
 
@@ -299,20 +306,18 @@ found for the method, whatever its case (#116).")
           ((%exchange-chunked exchange) nil)
           (t 0))))
 
-(defun %close-token-p (value)
-  (and (stringp value) (search "close" value :test #'char-equal)))
-
 (defun %settle-head ()
   "Before the head: note the app's Connection: close; announce one for a
-rest over the drain limit."
+rest over the drain limit and for a client that stopped sending."
   (let ((exchange *%exchange*))
     (when exchange
-      (when (%close-token-p (hunchentoot:header-out :connection))
+      (when (connection-close-p (hunchentoot:header-out :connection))
         (setf (%exchange-close exchange) t))
       (let ((rest (%known-rest exchange)))
         (when (and rest (> rest *unread-body-drain-limit*))
-          (setf (%exchange-close exchange) t
-                (hunchentoot:header-out :connection) "close"))))))
+          (setf (%exchange-close exchange) t)))
+      (when (%exchange-close exchange)
+        (setf (hunchentoot:header-out :connection) "close")))))
 
 (defun %drop-octets (stream count)
   "Read and drop up to COUNT octets of STREAM.  True when it ended first."
@@ -505,6 +510,23 @@ else UTF-8."
       (setf (flex:flexi-stream-element-type raw) 'flex:octet))
     env))
 
+(defun %socket-timeout-p (condition)
+  "True when CONDITION is this Lisp's read timeout; usocket knows them."
+  (handler-case (usocket:with-mapped-conditions () (error condition))
+    (usocket:timeout-error () t)
+    (error () nil)))
+
+(defun %app-body (exchange raw)
+  "RAW as the app reads it: a read timeout is REQUEST-BODY-TIMEOUT and ends the
+connection (#132).  The rest of the body is given up, not waited for."
+  (make-request-body-stream
+   raw
+   (lambda (e)
+     (when (%socket-timeout-p e)
+       (setf (%exchange-close exchange) t
+             (%exchange-body exchange) nil)
+       (error 'request-body-timeout :cause e)))))
+
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
   (let ((problem (%framing-problem (hunchentoot:headers-in request))))
@@ -524,9 +546,14 @@ else UTF-8."
               (clack.handler.hunchentoot::acceptor-handle-request acceptor request)))
         (hunchentoot:*catch-errors-p* nil))
     (%octet-raw-body env)
+    ;; Clack takes it from the Host field; it is the port the server listens on
+    ;; (#134).
+    (setf (getf env :server-port) (server-port (%server acceptor)))
     (setf *%exchange* (%make-exchange (getf env :raw-body)
                                       (getf env :content-length)
                                       (hunchentoot::input-chunking-p)))
+    (when (getf env :raw-body)
+      (setf (getf env :raw-body) (%app-body *%exchange* (getf env :raw-body))))
     ;; A chunked body ends at its last chunk (#41).  Hunchentoot leaves
     ;; EOF-AFTER-LAST-CHUNK off: a read past the end then read the socket,
     ;; and blocked on the next request's bytes.
@@ -538,21 +565,28 @@ else UTF-8."
              (%handle-response (funcall app env))
              ;; Nothing sent (empty body): an empty string keeps Hunchentoot
              ;; from substituting its status page.
-             (if hunchentoot::*headers-sent* nil "")))
+             (if hunchentoot::*headers-sent* nil ""))
+           (error-reply (status text)
+             (setf (hunchentoot:return-code*) status
+                   (hunchentoot:content-type*) "text/plain")
+             (note-response-status status)
+             (%settle-head)
+             text))
       (if (clack.handler.hunchentoot::acceptor-debug acceptor)
           (respond)
           (handler-case (respond)
             (error (e)
-              (let ((late hunchentoot::*headers-sent*))
-                (log-app-error (%server acceptor) +logger+ e :late late)
-                (if late
-                    (%abort-connection)
-                    (progn
-                      (setf (hunchentoot:return-code*) hunchentoot:+http-internal-server-error+
-                            (hunchentoot:content-type*) "text/plain")
-                      (note-response-status 500)
-                      (%settle-head)
-                      "Internal Server Error")))))))))
+              (let ((late hunchentoot::*headers-sent*)
+                    (client-p (typep e 'request-body-timeout)))
+                (when (or late (not client-p))
+                  (log-app-error (%server acceptor) +logger+ e :late late))
+                (cond (late (%abort-connection))
+                      (client-p
+                       (error-reply hunchentoot:+http-request-time-out+
+                                    "Request Timeout"))
+                      (t
+                       (error-reply hunchentoot:+http-internal-server-error+
+                                    "Internal Server Error"))))))))))
 
 ;;; Response writing (#18).  Clack's HANDLE-RESPONSE wraps its writes in
 ;;; HANDLER-CASE TYPE-ERROR and only prints "Error when writing to socket",
@@ -725,6 +759,8 @@ app's own: the head says what GET would send (#107, RFC 9110 9.3.2)."
            :message "Hunchentoot client certificates need :ssl-cert and :ssl-key"))
   (make-instance 'hunchentoot-server
                  :host host :port port :app app :log log :backlog backlog
+                 :read-timeout
+                 (backend-read-timeout backend)
                  :taskmaster-args
                  (append
                   (let ((n (backend-max-thread-count backend)))
@@ -765,6 +801,11 @@ server_address: port 0 and a host name are resolved now."
                    :access-log-destination nil
                    :message-log-destination (or (server-log server) *error-output*)
                    :persistent-connections-p t
+                   :read-timeout
+                   (%read-timeout server)
+                   ;; Hunchentoot refuses two different ones on SBCL.
+                   :write-timeout
+                   (%read-timeout server)
                    :taskmaster (apply #'make-instance
                                       'hunchentoot:one-thread-per-connection-taskmaster
                                       (%taskmaster-args server))

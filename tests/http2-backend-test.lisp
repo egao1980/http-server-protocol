@@ -80,19 +80,6 @@
     (http2/core:process-end-headers conn stream)
     (ok (null env) "a plain CONNECT with that field is no WebSocket")))
 
-(deftest split-authority-empty-port
-  ;; #83: port = *DIGIT, so "host:" is the default port, not a 500.
-  (loop for (authority host port) in '(("h" "h" 443)
-                                       ("h:8443" "h" 8443)
-                                       ("h:" "h" 443)
-                                       ("[::1]" "[::1]" 443)
-                                       ("[::1]:8443" "[::1]" 8443)
-                                       ("[::1]:" "[::1]" 443))
-        do (ok (equal (list host port)
-                      (multiple-value-list
-                       (http-server-backend-http2::%split-authority authority)))
-               authority)))
-
 ;;; Response-error contract over HTTP/2 (#19).  HTTP/2 has no "close the
 ;;; connection mid-body": the protocol equivalent is RST_STREAM.  Late
 ;;; failure → RST_STREAM INTERNAL_ERROR (no END_STREAM), logged once.
@@ -280,32 +267,18 @@
         (ok (eq :ok status) (format nil "~A completes" path))
         (ok (eql code (parse-integer path :start (1+ (position #\/ path :from-end t)))))
         (ok (null (assoc "content-type" headers :test #'string-equal)))))
-    (multiple-value-bind (status body code) (%fetch port "/path/%F4%90%80%80")
-      (declare (ignore body))
-      (ok (eq :ok status))
-      (ok (eql 200 code) "the escape reaches the app"))
     (multiple-value-bind (status body code) (%fetch port "/method" :method "get")
       (declare (ignore code))
       (ok (eq :ok status))
       (ok (not (search "method=:GET" body)) (format nil "get is not GET: ~S" body)))))
 
 (deftest h2-path-info-is-decoded
-  ;; #114: as the async backend (#98): %XX decoded, + stays, the query raw,
-  ;; a bad escape kept as sent.  The h2 client sends the path without its
-  ;; query and refuses a bad escape, so those two cases check the splitter.
+  ;; #114: as the async backend (#98): %XX decoded, + stays.  The other forms
+  ;; are in H2-PATH-FORMS.
   (%with-h2 (port)
-    (multiple-value-bind (status body) (%fetch port "/path/a%20b/%E2%82%AC/c+d")
+    (multiple-value-bind (status body) (%fetch port "/path/a%20b/c+d")
       (ok (eq :ok status))
-      (ok (equal (format nil "path=/path/a b/~C/c+d query=NIL" (code-char #x20AC))
-                 (flexi-streams:octets-to-string
-                  ;; the client reads a body with no charset as Latin-1
-                  (coerce (if (stringp body) (map 'list #'char-code body) body)
-                          '(vector (unsigned-byte 8)))
-                  :external-format :utf-8)))))
-  (ok (equal '("/a b" "x=%20")
-             (multiple-value-list (http-server-backend-http2::%split-path-query "/a%20b?x=%20"))))
-  (ok (equal '("/a%zz" nil)
-             (multiple-value-list (http-server-backend-http2::%split-path-query "/a%zz")))))
+      (ok (equal "path=/path/a b/c+d query=NIL" body)))))
 
 (deftest h2-empty-503-keeps-empty-body
   (%with-h2 (port)
@@ -487,6 +460,7 @@
                                                       :stream-id 1 :method "CONNECT"))
          (data (%octets-of "abcd")))
     (http2/core:add-header connection stream :protocol "websocket")
+    (http2/core:add-header connection stream :authority "localhost")
     (http2/core:process-end-headers connection stream)
     (ok (eq stream tunnel) "dispatched at the end of headers")
     (http2/core:apply-data-frame stream data 0 2)

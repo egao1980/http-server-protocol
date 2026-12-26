@@ -350,6 +350,12 @@
     (dolist (path '("/close" "/close-stream"))
       (testing path (check-connection-close port path)))))
 
+(deftest client-connection-close-closes
+  (%with-streaming-server (port log) (check-client-close port)))
+
+(deftest server-name-and-port
+  (%with-streaming-server (port log) (check-server-name port)))
+
 ;;; #41: the app reads the request body (Content-Length, chunked, large).
 
 (deftest request-body-is-readable
@@ -392,3 +398,14 @@
     (check-short-body port)
     (check-bodyless-status port)
     (check-odd-requests port)))
+
+(deftest body-timeout-is-408
+  (let* ((log (make-string-output-stream))
+         (server (srv:serve #'contract-app
+                            :host "127.0.0.1" :port 0 :log log
+                            :backend (http-server-backend-hunchentoot:make-hunchentoot-backend
+                                      :read-timeout 0.5))))
+    (unwind-protect
+         (check-body-timeout (srv:server-port server)
+                             (lambda () (get-output-stream-string log)))
+      (srv:stop server))))

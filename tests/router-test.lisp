@@ -27,6 +27,23 @@
   (let ((m (srv:match-route router method path)))
     (values (srv:route-name (srv:match-route-object m)) (srv:match-params m))))
 
+(deftest router-path-of-the-request-uri
+  ;; #86: the raw path of any target form; :PATH-INFO when there is none.
+  (let ((router (srv:make-router)))
+    (srv:add-route router "/a/{x}" (lambda (env)
+                                     (list 200 '() (list (srv:route-param env :x)))))
+    (loop for (uri body) in '(("/a/b%2Fc" "b/c")
+                              ("/a/b?c?d" "b")
+                              ("/a/b?" "b")
+                              ("http://h.test:81/a/b%2Fc?q" "b/c")
+                              ("*" "info")
+                              ("not a target" "info"))
+          do (ok (equal (list 200 '() (list body))
+                        (funcall (srv:router-app router)
+                                 (list :request-method :get :script-name ""
+                                       :path-info "/a/info" :request-uri uri)))
+                 uri))))
+
 ;;; Templates
 
 (deftest-parametrize template-errors

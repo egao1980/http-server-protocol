@@ -22,16 +22,6 @@
   (finished nil)
   (peer-error nil))
 
-(defun %close-token-p (value)
-  "True when the Connection field VALUE lists the token close."
-  (and (stringp value)
-       (loop for start = 0 then (1+ end)
-             for end = (or (position #\, value :start start) (length value))
-             thereis (string-equal "close"
-                                   (string-trim '(#\Space #\Tab)
-                                                (subseq value start end)))
-             while (< end (length value)))))
-
 (defun %header-name (name)
   (if (symbolp name)
       (string-capitalize (symbol-name name))
@@ -45,7 +35,7 @@ out; the app's Connection: close closes EXCHANGE."
     (loop for (name value) on plist by #'cddr
           for string = (%header-name name)
           do (cond ((string-equal string "connection")
-                    (when (%close-token-p value)
+                    (when (srv:connection-close-p value)
                       (setf (exchange-close exchange) t)))
                    ((or (null value)
                         (string-equal string "content-length")
@@ -226,6 +216,9 @@ peer that went away is no app error: it ends the connection (#98)."
     ;; A bad request body the app read: its status (400), then close.
     (hp:http-request-error (e)
       (%fail exchange e (hp:request-error-status e)))
+    ;; The client stopped in the middle of it (#132).
+    (srv:request-body-timeout (e)
+      (%fail exchange e (srv:request-body-error-status e)))
     (error (e)
       (if (eq e (exchange-peer-error exchange))
           (progn (setf (exchange-close exchange) t)

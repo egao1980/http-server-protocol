@@ -182,6 +182,37 @@ unknown charset REQUEST-BODY-UNKNOWN-CHARSET (415); both offer USE-VALUE
         '(:content-type "text/plain; charset=utf-8")
         (list (princ-to-string condition))))
 
+;;; :RAW-BODY over a connection (#132), for backends.  A read error there is the
+;;; client's, not the app's; only the backend knows its stream's conditions.
+
+(defclass request-body-stream (trivial-gray-streams:fundamental-binary-input-stream)
+  ((source :initarg :source :reader %source)
+   (on-error :initarg :on-error :reader %on-error))
+  (:documentation "See MAKE-REQUEST-BODY-STREAM."))
+
+(defun make-request-body-stream (source on-error)
+  "A binary input stream for :RAW-BODY that reads SOURCE.  ON-ERROR is called
+with an error a read of SOURCE signals: it signals another one in its place
+(REQUEST-BODY-TIMEOUT) or returns, and the app sees the error as it is.
+Closing the stream leaves SOURCE open."
+  (make-instance 'request-body-stream :source source :on-error on-error))
+
+(defmethod stream-element-type ((stream request-body-stream))
+  '(unsigned-byte 8))
+
+(defmethod trivial-gray-streams:stream-read-byte ((stream request-body-stream))
+  (handler-bind ((error (%on-error stream)))
+    (read-byte (%source stream) nil :eof)))
+
+(defmethod trivial-gray-streams:stream-read-sequence
+    ((stream request-body-stream) sequence start end &key)
+  (handler-bind ((error (%on-error stream)))
+    (read-sequence sequence (%source stream)
+                   :start start :end (or end (length sequence)))))
+
+(defmethod trivial-gray-streams:stream-listen ((stream request-body-stream))
+  (listen (%source stream)))
+
 ;;; Response body (#123, #127), for backends.
 
 (defun response-body-length (body)
@@ -199,3 +230,15 @@ sends no body, and a missing file is an app error while a 500 is possible."
       (vector (chunk-length body))
       (pathname (with-open-file (in body :element-type '(unsigned-byte 8))
                   (file-length in))))))
+
+(defun connection-close-p (value)
+  "True when VALUE, a Connection field value or NIL, lists the token close (RFC
+9110 7.6.1: comma separated, any case).  For backends, on the request's field
+and on the app's."
+  (and (stringp value)
+       (loop for start = 0 then (1+ end)
+             for end = (or (position #\, value :start start) (length value))
+             thereis (string-equal "close"
+                                   (string-trim '(#\Space #\Tab)
+                                                (subseq value start end)))
+             while (< end (length value)))))

@@ -21,7 +21,7 @@
   "The client asked for the connection to end after this exchange."
   (or (eq version :http/1.0)
       (loop for (name . value) in headers
-            thereis (and (string= name "connection") (%close-token-p value)))))
+            thereis (and (string= name "connection") (srv:connection-close-p value)))))
 
 (defun %expects-continue-p (version headers)
   (let ((value (%header headers "expect")))
@@ -37,39 +37,43 @@
                      (if found (concatenate 'string old ", " value) value))))
     table))
 
-(defun %target-path (target)
-  "The path of TARGET: origin-form as is; absolute-form from its path."
-  (let ((scheme-end (and (not (eql 0 (position #\/ target)))
-                         (search "://" target))))
-    (if scheme-end
-        (let ((slash (position #\/ target :start (+ scheme-end 3))))
-          (if slash (subseq target slash) "/"))
-        target)))
+(defun %read-target (method target headers)
+  "The parts of a request the app gets from its TARGET and Host field, as env
+keys, with :HOST the Host the app sees: the authority of an absolute-form target
+replaces the field (RFC 9112 3.2.2).  An HP:HTTP-REQUEST-ERROR (400) when one
+does not parse, or for a target form METHOD does not have."
+  (multiple-value-bind (form path query authority) (hp:parse-request-target target)
+    (unless (case form
+              (:authority (eq method :connect))
+              (:asterisk (eq method :options))
+              (t (not (eq method :connect))))
+      (error 'hp:bad-request-line :message "the method does not take this target form"))
+    (let ((host (or authority (%header headers "host"))))
+      (list :path-info (enc:percent-decode (or path target) :lenient t)
+            :query-string query
+            :server-name (and host (values (hp:parse-host-field host)))
+            :host host))))
 
-(defun %host-name (host)
-  "The Host field without its port."
-  (cond ((or (null host) (zerop (length host))) nil)
-        ((char= (char host 0) #\[)
-         (subseq host 0 (1+ (or (position #\] host) (1- (length host))))))
-        (t (subseq host 0 (position #\: host)))))
-
-(defun %make-env (&key method target version headers body length scheme
+(defun %make-env (&key method target parts version headers body length scheme
                     server-name server-port remote-addr remote-port extra)
-  "The Clack env of one request.  EXTRA (a plist) comes last."
-  (let* ((path (%target-path target))
-         (query (position #\? path)))
+  "The Clack env of one request.  PARTS is from %READ-TARGET; EXTRA (a plist)
+comes last."
+  (let ((table (%headers-table headers))
+        (host (getf parts :host)))
+    (when host
+      (setf (gethash "host" table) host))
     (list* :request-method method
            :script-name ""
-           :path-info (enc:percent-decode (subseq path 0 query) :lenient t)
-           :query-string (and query (subseq path (1+ query)))
+           :path-info (getf parts :path-info)
+           :query-string (getf parts :query-string)
            :request-uri target
-           :server-name (or (%host-name (%header headers "host")) server-name)
+           :server-name (or (getf parts :server-name) server-name)
            :server-port server-port
            :server-protocol version
            :url-scheme scheme
            :remote-addr remote-addr
            :remote-port remote-port
-           :headers (%headers-table headers)
+           :headers table
            :content-type (%header headers "content-type")
            :content-length length
            :raw-body body

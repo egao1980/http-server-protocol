@@ -102,6 +102,8 @@
      :remote-port (io:deadline-stream-peer-port raw)
      :extra (connection-extra conn)
      :connection-error '%connection-error
+     :read-timeout-p
+     (lambda (e) (typep e 'io:io-read-timeout))
      :stop-p (lambda () (%stopping server))
      :busy (lambda (busy) (setf (connection-busy conn) busy)))))
 

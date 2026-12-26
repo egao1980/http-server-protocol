@@ -47,9 +47,12 @@
       (error () nil))))
 
 (defun %tls-get (port path)
-  "GET PATH over TLS (no verification); the reply text."
+  "GET PATH over TLS (no verification), Connection: close.  (values reply
+seconds): the text up to the end of the connection, and how long it took; 5
+seconds without data end it too."
   (let ((socket (usocket:socket-connect "127.0.0.1" port
-                                        :element-type '(unsigned-byte 8) :timeout 5)))
+                                        :element-type '(unsigned-byte 8) :timeout 5))
+        (started (get-internal-real-time)))
     (unwind-protect
          (let ((tls (cl+ssl:make-ssl-client-stream (usocket:socket-stream socket)
                                                    :verify nil :hostname "localhost")))
@@ -57,10 +60,13 @@
                                 (get-request path :close t))
                            tls)
            (finish-output tls)
-           ;; The status line is enough (Woo keeps a chunked body open a while).
-           (let ((out (make-string 12)))
-             (dotimes (i 12 out)
-               (setf (char out i) (code-char (read-byte tls))))))
+           (values
+            (with-output-to-string (out)
+              ;; Woo closes without a close_notify, which is an error here.
+              (loop for byte = (handler-case (read-byte tls nil)
+                                 (error () nil))
+                    while byte do (write-char (code-char byte) out)))
+            (/ (- (get-internal-real-time) started) internal-time-units-per-second)))
       (usocket:socket-close socket))))
 
 #-win32
@@ -114,6 +120,10 @@
     (%with-woo (port)
       (dolist (path '("/close" "/close-stream"))
         (testing path (check-connection-close port path)))))
+  (deftest woo-client-connection-close-closes
+    (%with-woo (port) (check-client-close port)))
+  (deftest woo-server-name-and-port
+    (%with-woo (port) (check-server-name port)))
   ;; #57: fast-http refuses these already; kept as a regression check.
   (deftest woo-bad-framing-is-400-and-close
     (%with-woo (port)
@@ -160,8 +170,10 @@
               (unwind-protect
                    (let ((port (srv:server-port server)))
                      (sleep 0.2)
-                     (ok (eql 0 (search "HTTP/1.1 200" (%tls-get port "/ok")))
-                         "TLS client gets 200")
+                     (multiple-value-bind (reply seconds) (%tls-get port "/ok")
+                       (ok (eql 0 (search "HTTP/1.1 200" reply)) "TLS client gets 200")
+                       (ok (search +last-chunk+ reply) "the whole streamed body")
+                       (ok (< seconds 4) "then closed (#130)"))
                      (ok (not (search "HTTP/1.1 200"
                                       (handler-case
                                           (raw-exchange port (get-request "/ok" :close t)

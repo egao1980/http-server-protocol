@@ -112,6 +112,7 @@
            #:request-body-length
            #:request-body-incomplete
            #:request-body-received
+           #:request-body-timeout
            #:request-body-decode-error
            #:request-body-unknown-charset
            #:request-body-charset
@@ -121,6 +122,8 @@
            #:request-body-expected-media-type
            #:request-body-content-type
            #:response-body-length
+           #:connection-close-p
+           #:make-request-body-stream
            #:wait-until-stopped
            #:with-request-span
            #:note-response-status

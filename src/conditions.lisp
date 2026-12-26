@@ -103,6 +103,14 @@ REQUEST-BODY-ERROR-RESPONSE turns one into a Clack response."))
              (format s "Request body ended after ~D of ~D octets"
                      (request-body-received c) (request-body-length c)))))
 
+(define-condition request-body-timeout (request-body-error)
+  ()
+  (:default-initargs :status 408)
+  (:report "The client stopped sending its request body")
+  (:documentation "A read of :RAW-BODY ran into the server's read timeout (#132).
+The cause is the stream's own condition.  The connection closes after the reply;
+an app that does not handle this gets 408 sent for it."))
+
 (define-condition request-body-decode-error (request-body-error)
   ((charset :initarg :charset :initform nil :reader request-body-charset))
   (:report (lambda (c s)
