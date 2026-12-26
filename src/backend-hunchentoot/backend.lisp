@@ -572,6 +572,9 @@ digits (#107).  Anything else is an app error before the head."
         (unless (typep chunk '(or string (vector (unsigned-byte 8))))
           (error 'type-error :datum chunk
                              :expected-type '(or string (vector (unsigned-byte 8)))))))
+    ;; Hunchentoot answers a missing file itself, with its 404 page (#127).
+    (when (pathnamep body)
+      (response-body-length body))
     (%set-headers status headers)
     (unless body-p
       (return-from %normal-response

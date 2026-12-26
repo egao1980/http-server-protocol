@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -157,6 +157,8 @@ no limit)."
            (funcall w "abc" :close t))))
       ((string= path "/file")
        (list 200 '(:content-type "text/plain") (contract-file)))
+      ((string= path "/missing-file")
+       '(200 (:content-type "text/plain") #p"/nonexistent/x.txt"))
       ((string= path "/string-length")
        (list 200 '(:content-type "text/plain" :content-length "3")
              (%octets 1 2 3)))
@@ -557,6 +559,17 @@ streamed body may close the connection instead (Woo)."
       (rove:ok (eql 0 (search "HTTP/1.1 500" text)) (format nil "HEAD ~A: 500" path))
       (rove:ok (string= "" (subseq text (or (header-end text) 0)))
                (format nil "HEAD ~A: no body" path)))))
+
+(defun check-file-body (port)
+  "#127: a pathname body is the file's octets; a file that is not there is an
+app error before the head, like any other."
+  (let ((text (raw-exchange port (get-request "/file" :close t))))
+    (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "file: 200")
+    (rove:ok (search "MIT License" (%reply-body text)) "file: its text"))
+  (check-early-500 port "/missing-file")
+  (let ((text (raw-exchange port (get-request "/missing-file" :close t))))
+    (rove:ok (not (search "hunchentoot" (string-downcase text)))
+             "missing file: no software name")))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns

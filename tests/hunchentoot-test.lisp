@@ -319,3 +319,7 @@
 (deftest head-has-no-body
   (%with-streaming-server (port log)
     (check-head-has-no-body port)))
+
+(deftest file-body
+  (%with-streaming-server (port log)
+    (check-file-body port)))

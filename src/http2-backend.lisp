@@ -382,19 +382,18 @@ An app's Connection: close (#35) is dropped; the stream ends as usual.")
                            :end-stream end-stream :end-headers t))
 
 (defun %write-clack-body (stream body)
-  "Send BODY (list of strings and octet vectors, octet vector or pathname)
-and end the stream."
+  "Send BODY (list of strings and octet vectors, octet vector or binary input
+stream) and end the stream."
   (with-open-stream (out (http2/core:make-transport-output-stream stream nil nil))
     (etypecase body
       (null)
       (cons (dolist (chunk body) (write-sequence (%octets chunk 0 nil) out)))
       (vector (write-sequence body out))
-      (pathname
+      (stream
        (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8))))
-         (with-open-file (in body :element-type '(unsigned-byte 8))
-           (loop for len = (read-sequence buffer in)
-                 while (plusp len)
-                 do (write-sequence buffer out :end len))))))))
+         (loop for len = (read-sequence buffer body)
+               while (plusp len)
+               do (write-sequence buffer out :end len)))))))
 
 (defun %empty-body-p (body)
   (or (null body) (and (consp body) (every (lambda (s) (zerop (length s))) body))))
@@ -419,6 +418,12 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
                  headers))
       :end-stream t)
      (funcall head-sent))
+    ((pathnamep body)
+     ;; Opened before the head: a missing file is a 500 (#127).
+     (with-open-file (in body :element-type '(unsigned-byte 8))
+       (%send-status-headers stream status headers)
+       (funcall head-sent)
+       (%write-clack-body stream in)))
     (t
      (%send-status-headers stream status headers)
      (funcall head-sent)

@@ -74,12 +74,17 @@ without one fails) or :OPTIONAL (asked for and verified when sent)."))
                        :expected-type '(or null string (vector (unsigned-byte 8))))))
 
 (defun %check-response (response)
-  "A list body must hold strings and octet vectors only: fail before the head."
-  (when (and (consp response) (cddr response) (listp (third response)))
-    (dolist (chunk (third response))
-      (unless (typep chunk '(or string (vector (unsigned-byte 8))))
-        (error 'type-error :datum chunk
-                           :expected-type '(or string (vector (unsigned-byte 8)))))))
+  "Fail before the head: a list body must hold strings and octet vectors only,
+a pathname body must name a file that opens (#127)."
+  (when (and (consp response) (cddr response))
+    (let ((body (third response)))
+      (typecase body
+        (list
+         (dolist (chunk body)
+           (unless (typep chunk '(or string (vector (unsigned-byte 8))))
+             (error 'type-error :datum chunk
+                                :expected-type '(or string (vector (unsigned-byte 8)))))))
+        (pathname (response-body-length body)))))
   response)
 
 ;;; Body shapes (#107).  Woo's writer sets :CONTENT-LENGTH in the app's own

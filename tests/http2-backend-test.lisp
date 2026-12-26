@@ -254,6 +254,23 @@
         (ok (equal (princ-to-string length)
                    (cdr (assoc "content-length" headers :test #'string-equal))))))))
 
+(deftest h2-file-body
+  ;; #127: a missing file is a 500 before the head, not a reset 200.
+  (%with-h2 (port)
+    (multiple-value-bind (status body code) (%fetch port "/file")
+      (ok (eq :ok status))
+      (ok (eql 200 code))
+      (ok (search "MIT License" body) "the file's text"))
+    (dolist (method '("GET" "HEAD"))
+      (multiple-value-bind (status body code headers)
+          (%fetch port "/missing-file" :method method)
+        (ok (eq :ok status) (format nil "~A completes" method))
+        (ok (eql 500 code) (format nil "~A: 500" method))
+        (ok (equal "text/plain" (cdr (assoc "content-type" headers
+                                            :test #'string-equal))))
+        (when (string= method "GET")
+          (ok (equal "Internal Server Error" body)))))))
+
 (deftest h2-path-info-is-decoded
   ;; #114: as the async backend (#98): %XX decoded, + stays, the query raw,
   ;; a bad escape kept as sent.  The h2 client sends the path without its
