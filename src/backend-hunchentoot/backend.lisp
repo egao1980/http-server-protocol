@@ -118,8 +118,12 @@ HUNCHENTOOT-BACKEND)."
 ;;; Here: before the head → 500; after the head → log once, close the
 ;;; connection with no last chunk.  An empty body stays empty.
 
+(defparameter +logger+ "HTTP-SERVER-BACKEND-HUNCHENTOOT" "The logger of this backend's lines.")
+
 (defclass stack-acceptor-mixin ()
-  ((connections :initform nil :accessor %connections
+  ((server :initarg :server :initform nil :reader %server
+           :documentation "The HUNCHENTOOT-SERVER, for its log.")
+   (connections :initform nil :accessor %connections
                 :documentation "The %CONNECTION of each open client connection.")
    (connections-lock :initform (stack-concurrency:make-lock)
                      :reader %connections-lock))
@@ -204,17 +208,6 @@ certificate, or NIL.")))
 (defvar *%peer* nil
   "This connection's TLS peer: (:STREAM tls) after the handshake, then
 (:CERT der :VERIFIED flag) once read.  NIL on a plain connection.")
-
-#-hunchentoot-no-ssl
-(defun %make-client-context (ca-file verify)
-  (let ((ctx (cl+ssl:make-context
-              :verify-mode (if (eq verify :optional)
-                               cl+ssl:+ssl-verify-peer+
-                               (logior cl+ssl:+ssl-verify-peer+
-                                       cl+ssl:+ssl-verify-fail-if-no-peer-cert+))
-              :verify-location ca-file)))
-    (cl-stack-ssl:apply-tls-defaults :context ctx)
-    ctx))
 
 #-hunchentoot-no-ssl
 (defmethod hunchentoot:initialize-connection-stream :around ((acceptor stack-ssl-acceptor) stream)
@@ -486,13 +479,21 @@ is not GET (#116, RFC 9110 9.1).  Stops recording the head."
 
 (defun %refuse (acceptor status text problem)
   "STATUS with TEXT, Connection: close, without the app."
-  (hunchentoot:acceptor-log-message acceptor :warning "~D: ~A" status problem)
+  (log-refused-request (%server acceptor) +logger+ status problem)
   (setf *%exchange* (%make-exchange nil nil nil)
         (%exchange-close *%exchange*) t
         (hunchentoot:return-code*) status
         (hunchentoot:content-type*) "text/plain"
         (hunchentoot:header-out :connection) "close")
   text)
+
+(defmethod hunchentoot:acceptor-dispatch-request :around
+  ((acceptor stack-acceptor-mixin) request)
+  (with-request-span (:method (symbol-name (hunchentoot:request-method request))
+                      :target (hunchentoot:request-uri request)
+                      :peer-addr (hunchentoot:remote-addr request)
+                      :peer-port (hunchentoot:remote-port request))
+    (call-next-method)))
 
 (defun %octet-raw-body (env)
   "Clack's :RAW-BODY is Hunchentoot's content stream: a flexi-stream of
@@ -543,14 +544,13 @@ else UTF-8."
           (handler-case (respond)
             (error (e)
               (let ((late hunchentoot::*headers-sent*))
-                (hunchentoot:acceptor-log-message
-                 acceptor :error "~A~:[~; (after the response head; connection aborted)~]"
-                 e late)
+                (log-app-error (%server acceptor) +logger+ e :late late)
                 (if late
                     (%abort-connection)
                     (progn
                       (setf (hunchentoot:return-code*) hunchentoot:+http-internal-server-error+
                             (hunchentoot:content-type*) "text/plain")
+                      (note-response-status 500)
                       (%settle-head)
                       "Internal Server Error")))))))))
 
@@ -595,6 +595,7 @@ digits (#107).  Anything else is an app error before the head."
               (setf (hunchentoot:header-out k)
                     (format nil "~A, ~A" (hunchentoot:header-out k) v)))
              (t (setf (hunchentoot:header-out k) v))))
+  (note-response-status status)
   (%settle-head))
 
 (defun %no-content-p (status)
@@ -757,6 +758,8 @@ server_address: port 0 and a host name are resolved now."
     (let ((acceptor
             (apply #'make-instance class
                    :app (server-app server)
+                   :server
+                   server
                    :address (server-host server)
                    :port (server-port server)
                    :access-log-destination nil
@@ -773,9 +776,9 @@ server_address: port 0 and a host name are resolved now."
                                :ssl-privatekey-file (%ssl-key server)
                                (and (%ssl-client-ca server)
                                     (list :client-context
-                                          (%make-client-context
-                                           (%ssl-client-ca server)
-                                           (%ssl-client-verify server)))))
+                                          (cl-stack-ssl:make-tls-server-context
+                                           :client-ca (%ssl-client-ca server)
+                                           :client-verify (%ssl-client-verify server)))))
                         (list :error-template-directory nil))))))
       (handler-case
           (progn

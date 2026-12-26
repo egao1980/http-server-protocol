@@ -1,11 +1,11 @@
 (defsystem "http-server-backend-woo"
-  :version "0.8.0"
+  :version "0.9.0"
   :description "http-server-protocol backend — Woo (Unix / libev)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "http-server-protocol" "0.12.0")
+  :depends-on ((:version "http-server-protocol" "0.13.0")
                ;; first: the stack's OpenSSL for Woo's cl+ssl; peer certificates
-               (:version "cl-stack-ssl" "3.5.9.10")
+               (:version "cl-stack-ssl" "3.5.9.30")
                "clack-handler-woo"
                ;; 0.12.2 refuses repeated lengths (#63). fast-http 0.3.1 (a request
                ;; pipelined after a chunked body, #36) comes with woo: a pin here

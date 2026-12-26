@@ -11,12 +11,15 @@
    (ssl-client-verify :initarg :ssl-client-verify :initform nil
                       :reader backend-ssl-client-verify)
    (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
-                           :reader backend-max-request-body-bytes))
+                           :reader backend-max-request-body-bytes)
+   (read-timeout :initarg :read-timeout :initform nil :reader backend-read-timeout))
   (:documentation "SSL-CLIENT-CA: PEM file of the CAs a TLS client certificate must
 come from.  SSL-CLIENT-VERIFY: :REQUIRED (the default with a CA; a handshake
 without one fails) or :OPTIONAL (asked for and verified when sent).
 MAX-REQUEST-BODY-BYTES: request body octets a stream may send; past it the
-stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit."))
+stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit.
+READ-TIMEOUT: seconds a client may stay silent in the middle of a request body
+(#62).  NIL: no limit."))
 
 (defclass http2-server (http-server-protocol:http-server)
   ((ssl-cert :initarg :ssl-cert :initform nil :accessor http2-server-ssl-cert)
@@ -25,6 +28,13 @@ stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit.")
    (ssl-client-verify :initarg :ssl-client-verify :initform nil :reader %ssl-client-verify)
    (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
                            :reader %max-request-body-bytes)
+   (read-timeout :initarg :read-timeout :initform nil :reader %read-timeout)
+   (waiting :initform '() :accessor %waiting-connections
+            :documentation "Connections with a request body still to come.")
+   (waiting-lock :initform (stack-concurrency:make-lock :name "http2 waiting")
+                 :reader %waiting-lock)
+   (watcher-stop :initform nil :accessor %watcher-stop
+                 :documentation "Semaphore that ends the watcher thread.")
    (handler :initform nil :accessor http2-server-handler)
    (backlog :initarg :backlog :initform nil :reader %backlog)
    (log :initarg :log :initform nil :accessor http2-server-log
@@ -47,19 +57,24 @@ repeats. Pseudo-headers are handled separately. Treat the pairs as read-only."
 (defun make-http2-server-backend (&key ssl-client-ca
                                     (ssl-client-verify (and ssl-client-ca :required))
                                     (max-request-body-bytes
-                                     http-server-protocol:*max-request-body-bytes*))
+                                     http-server-protocol:*max-request-body-bytes*)
+                                    (read-timeout 20))
   "SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS (see HTTP2-SERVER-BACKEND).
 MAX-REQUEST-BODY-BYTES: body limit per stream (default
-HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
+HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none.
+READ-TIMEOUT: seconds without data in the middle of a request body, NIL for no
+limit."
   (check-type ssl-client-verify (member nil :optional :required))
   (check-type max-request-body-bytes (or null (integer 0)))
+  (check-type read-timeout (or null (real (0))))
   (when (and ssl-client-verify (null ssl-client-ca))
     (error 'http-server-protocol:http-server-start-error
            :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
   (make-instance 'http2-server-backend
                  :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
                  :ssl-client-verify ssl-client-verify
-                 :max-request-body-bytes max-request-body-bytes))
+                 :max-request-body-bytes max-request-body-bytes
+                 :read-timeout read-timeout))
 
 (defun use-http2-server-backend ()
   (setf http-server-protocol:*http-server-backend* (make-http2-server-backend)))
@@ -102,17 +117,17 @@ backend (#98, #114)."
     (values (encoding-protocol:percent-decode (subseq p 0 q) :lenient t)
             (and q (subseq p (1+ q))))))
 
-(defun %split-authority (authority)
-  "Host and port of an :authority value. An empty or missing port is 443
+(defun %split-authority (authority &optional (default 443))
+  "Host and port of an :authority value. An empty or missing port is DEFAULT
 (RFC 3986 3.2.3: port = *DIGIT, #83)."
   (let* ((a (or authority ""))
          (colon (position #\: a :from-end t))
          (port (and colon (plusp colon) (subseq a (1+ colon)))))
     (cond ((and port (string= port ""))
-           (values (subseq a 0 colon) 443))
+           (values (subseq a 0 colon) default))
           ((and port (every #'digit-char-p port))
            (values (subseq a 0 colon) (parse-integer port)))
-          (t (values a 443)))))
+          (t (values a default)))))
 
 (defun ensure-http2-connect-classes ()
   "True.  The CONNECT-aware classes are defined when this system loads (#50)."
@@ -120,7 +135,12 @@ backend (#98, #114)."
 
 (defclass http2-connect-connection (http2/server:vanilla-server-connection)
   ((app :initarg :app :accessor http2-connect-app)
-   (server :initarg :server :initform nil :accessor http2-connect-server))
+   (server :initarg :server :initform nil :accessor http2-connect-server)
+   (waiting :initform '() :accessor %waiting-streams
+            :documentation "Streams whose request body has not ended.")
+   (busy :initform nil :accessor %busy :documentation "The app runs.")
+   (reading-since :initform 0 :accessor %reading-since
+                  :documentation "When the app last returned."))
   (:documentation "H2 server connection that advertises ENABLE_CONNECT_PROTOCOL."))
 
 (defclass http2-connect-stream (http2/core:server-stream
@@ -130,6 +150,8 @@ backend (#98, #114)."
   ((protocol :initform nil :accessor http2-stream-protocol)
    (connect-dispatched-p :initform nil :accessor http2-stream-connect-dispatched-p)
    (body-octets :initform 0 :accessor http2-stream-body-octets)
+   (body-at :initform 0 :accessor %body-at
+            :documentation "When the client last sent a part of this request.")
    (body-refused-p :initform nil :accessor http2-stream-body-refused-p)))
 
 (defmethod http2/core:get-settings append ((connection http2-connect-connection))
@@ -154,9 +176,11 @@ backend (#98, #114)."
      (%dispatch-clack stream :connect-p t))
     ;; A declared length past the limit: refuse before any DATA.
     ((%over-limit-p stream (%declared-length stream))
-     (%refuse-body stream))))
+     (%refuse-body stream))
+    (t (%await-body stream))))
 
 (defmethod http2/core:peer-ends-http-stream ((stream http2-connect-stream))
+  (%body-ended stream)
   (cond
     ((http2-stream-body-refused-p stream)
      (http2/core:close-http2-stream stream :refused))
@@ -175,6 +199,43 @@ notes each client's address (#41)."))
   (let ((tls (call-next-method)))
     (%note-peer tls socket)
     tls))
+
+(defclass http2-cleartext-dispatcher (http2/server:detached-threaded-dispatcher)
+  ((server :initarg :server :reader %server))
+  (:documentation "A plain listener (#97): HTTP/2 with prior knowledge (RFC 9113
+3.3), and HTTP/1.1 for a client that does not start with the preface."))
+
+(defmethod http2/server:server-socket-stream (socket (dispatcher http2-cleartext-dispatcher))
+  "The connection's stream when the client speaks HTTP/2.  An HTTP/1.1 client is
+served here, then the connection ends."
+  (let ((stream (make-instance 'cleartext-stream
+                               :socket socket :stream (usocket:socket-stream socket)))
+        (http2-p nil))
+    (%note-peer stream socket)
+    (unwind-protect
+         (handler-case
+             (if (%http2-preface-p stream)
+                 (setf http2-p t)
+                 (%serve-http1 (%server dispatcher) stream))
+           (stream-error () nil))       ; the client went away
+      (unless http2-p (close stream)))
+    (if http2-p
+        stream
+        (invoke-restart 'http2/server:kill-client-connection))))
+
+(defun %serve-http1 (server stream)
+  (let* ((peer (%stream-peer stream))
+         (address (first peer))
+         (port (second peer)))
+    (when (%read-timeout server)
+      (setf (usocket:socket-option (%socket stream) :receive-timeout)
+            (%read-timeout server)))
+    (stack-log:with-context (:peer-addr address :peer-port port)
+      (http-server-http1:serve-connection
+       server stream
+       :logger +logger+
+       :remote-addr address :remote-port port
+       :stop-p (lambda () (not (http-server-protocol:running-p server)))))))
 
 ;;; Request body (#41).  The stream class collects DATA frames (and credits
 ;;; the flow-control windows as they arrive); the app runs once the client
@@ -230,18 +291,24 @@ notes each client's address (#41)."))
 http2 drops the DATA still on its way."
   (unless (http2-stream-body-refused-p stream)
     (setf (http2-stream-body-refused-p stream) t)
-    (let ((conn (http2/core:get-connection stream)))
-      (handler-case
-          (progn
-            (%send-full-response stream 413 '(:content-type "text/plain")
-                                 '("Payload Too Large") nil (lambda ()))
-            (http2/core:write-rst-stream-frame stream http2/core:+no-error+)
-            (http2/core:flush-http2-data conn))
-        (error (e) (%log-app-error conn e nil)))
-      (http2/core:close-http2-stream stream :reset))))
+    (%call-in-span
+     stream
+     (lambda ()
+       (let ((conn (http2/core:get-connection stream)))
+         (%log-refused stream 413 "request body over the limit")
+         (handler-case
+             (progn
+               (%send-full-response stream 413 '(:content-type "text/plain")
+                                    '("Payload Too Large") nil (lambda ()))
+               (http2/core:write-rst-stream-frame stream http2/core:+no-error+)
+               (http2/core:flush-http2-data conn))
+           (error (e) (%log-app-error conn e nil)))
+         (http2/core:close-http2-stream stream :reset))))))
 
 (defun %apply-body-data (stream octets next)
   "Limit request bodies. After CONNECT dispatch, DATA belongs to the tunnel."
+  (setf (%body-at stream) (%now))
+  (%reset-stalled (http2/core:get-connection stream))
   (cond
     ((http2-stream-body-refused-p stream)
      (%credit-connection stream octets))
@@ -283,25 +350,27 @@ http2 drops the DATA still on its way."
     (when (first peer)
       (stack-concurrency:with-lock (*peers-guard*)
         (setf (gethash tls-stream (%peers))
-              (list (usocket:host-to-hostname (first peer)) (second peer)))))))
+              (list (usocket:host-to-hostname (first peer)) (second peer) :socket socket))))))
+
+(defun %stream-peer (net)
+  "(address port :socket SOCKET :cert DER :verified FLAG) of the client behind the
+network stream NET, or NIL.  The TLS client certificate (#42) is read once."
+  (stack-concurrency:with-lock (*peers-guard*)
+    (let ((entry (gethash net (%peers))))
+      (when (and entry (eq :unread (getf (cddr entry) :cert :unread)))
+        (multiple-value-bind (der verified)
+            (ignore-errors
+              (cl-stack-ssl:ssl-peer-certificate
+               (cl-stack-ssl:ssl-stream-handle net)))
+          (setf entry (append entry (list :cert der :verified (and der verified t)))
+                (gethash net (%peers)) entry)))
+      entry)))
 
 (defun %peer (stream)
-  "(address port :cert DER :verified FLAG) of the client of the h2 STREAM,
-or NIL.  The TLS client certificate (#42) is read once per connection."
-  (let* ((conn (http2/core:get-connection stream))
-         (net (ignore-errors (http2/core:get-network-stream conn))))
-    (when net
-      (stack-concurrency:with-lock (*peers-guard*)
-        (let ((entry (gethash net (%peers))))
-          (when (and entry (null (cddr entry)))
-            (multiple-value-bind (der verified)
-                (ignore-errors
-                  (cl-stack-ssl:ssl-peer-certificate
-                   (cl-stack-ssl:ssl-stream-handle net)))
-              (setf entry (list (first entry) (second entry)
-                                :cert der :verified (and der verified t))
-                    (gethash net (%peers)) entry)))
-          entry)))))
+  "%STREAM-PEER of the h2 STREAM's connection."
+  (let ((net (ignore-errors
+               (http2/core:get-network-stream (http2/core:get-connection stream)))))
+    (and net (%stream-peer net))))
 
 (defun %clack-env (stream &key connect-p)
   (let* ((path (or (http2/core:get-path stream) "/"))
@@ -311,7 +380,8 @@ or NIL.  The TLS client certificate (#42) is read once per connection."
          (body (and (not connect-p) (%request-body stream)))
          (peer (%peer stream)))
     (multiple-value-bind (path-info query) (%split-path-query path)
-      (multiple-value-bind (server-name server-port) (%split-authority authority)
+      (multiple-value-bind (server-name server-port) (%split-authority authority
+                                                                       (if (equal (http2/core:get-scheme stream) "http") 80 443))
         (list :request-method (%method-keyword method)
               :script-name ""
               :path-info path-info
@@ -380,6 +450,7 @@ An app's Connection: close (#35) is dropped; the stream ends as usual.")
                 collect (list name (princ-to-string value)))))
 
 (defun %send-status-headers (stream status headers &key end-stream)
+  (http-server-protocol:note-response-status status)
   (http2/core:send-headers stream (%header-list status headers)
                            :end-stream end-stream :end-headers t))
 
@@ -463,14 +534,25 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
                (write-sequence (%octets chunk start end) out))
              (if close (close out) (force-output out)))))))))
 
+(defparameter +logger+ "HTTP-SERVER-BACKEND-HTTP2" "The logger of this backend's lines.")
+
 (defun %log-app-error (connection condition late)
-  "To the server's log; START binds http2's *LOG-STREAM* to it for the
-connection threads."
-  (let ((server (http2-connect-server connection)))
-    (format (or (and server (http2-server-log server))
-                http2/server:*log-stream*)
-            "~&[http2] ~A~:[~; (after the response head; stream reset)~]~%"
-            condition late)))
+  (http-server-protocol:log-app-error (http2-connect-server connection) +logger+
+                                      condition :late late))
+
+(defun %call-in-span (stream thunk)
+  "THUNK inside the span of STREAM's request; a CONNECT tunnel: until the head."
+  (let ((peer (%peer stream)))
+    (http-server-protocol:with-request-span
+        (:method (%method-string (http2/core:get-method stream))
+         :target (or (http2/core:get-path stream) (http2/core:get-authority stream) "")
+         :peer-addr (first peer) :peer-port (second peer))
+      (funcall thunk))))
+
+(defun %log-refused (stream status reason)
+  (http-server-protocol:log-refused-request
+   (http2-connect-server (http2/core:get-connection stream))
+   +logger+ status reason))
 
 (defun %reset-stream (stream)
   "RST_STREAM INTERNAL_ERROR: the peer sees a failed stream, not an end."
@@ -479,26 +561,27 @@ connection threads."
     (http2/core:flush-http2-data conn)
     (http2/core:close-http2-stream stream :reset)))
 
-(defun %dispatch-clack (stream &key connect-p)
-  (when connect-p
-    (setf (http2-stream-connect-dispatched-p stream) t))
+(defun %answer-clack (stream connect-p)
   (let* ((conn (http2/core:get-connection stream))
          (app (http2-connect-app conn))
          (late nil)
          (head-sent (lambda () (setf late t))))
     (handler-case
-        (if (null (%method-keyword (http2/core:get-method stream)))
-            (%send-full-response stream 501 '(:content-type "text/plain")
-                                 '("Not Implemented") connect-p head-sent)
-            (let ((response (funcall app (%clack-env stream :connect-p connect-p))))
-              (etypecase response
-                (function
-                 (funcall response (if connect-p
-                                       (%connect-responder stream head-sent)
-                                       (%http-responder stream head-sent))))
-                (cons
-                 (destructuring-bind (status headers &optional body) response
-                   (%send-full-response stream status headers body connect-p head-sent))))))
+        (cond
+          ((null (%method-keyword (http2/core:get-method stream)))
+           (%log-refused stream 501 "unknown method")
+           (%send-full-response stream 501 '(:content-type "text/plain")
+                                '("Not Implemented") connect-p head-sent))
+          (t
+           (let ((response (funcall app (%clack-env stream :connect-p connect-p))))
+             (etypecase response
+               (function
+                (funcall response (if connect-p
+                                      (%connect-responder stream head-sent)
+                                      (%http-responder stream head-sent))))
+               (cons
+                (destructuring-bind (status headers &optional body) response
+                  (%send-full-response stream status headers body connect-p head-sent)))))))
       (error (e)
         (%log-app-error conn e late)
         (cond
@@ -507,6 +590,16 @@ connection threads."
           (t (%send-full-response stream 500 '(:content-type "text/plain")
                                   '("Internal Server Error") nil (lambda ()))))))))
 
+(defun %dispatch-clack (stream &key connect-p)
+  (when connect-p
+    (setf (http2-stream-connect-dispatched-p stream) t))
+  (let ((connection (http2/core:get-connection stream)))
+    (setf (%busy connection) t)
+    (unwind-protect
+         (%call-in-span stream (lambda () (%answer-clack stream connect-p)))
+      (setf (%reading-since connection) (%now)
+            (%busy connection) nil))))
+
 (defmethod http-server-protocol:backend-make-server
     ((backend http2-server-backend) &key host port app ssl-cert ssl-key backlog log)
   (make-instance 'http2-server
@@ -514,41 +607,53 @@ connection threads."
                  :ssl-cert ssl-cert :ssl-key ssl-key
                  :ssl-client-ca (backend-ssl-client-ca backend)
                  :ssl-client-verify (backend-ssl-client-verify backend)
+                 :read-timeout
+                 (backend-read-timeout backend)
                  :max-request-body-bytes (backend-max-request-body-bytes backend)))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))
-  (unless (and (http2-server-ssl-cert server) (http2-server-ssl-key server))
-    (error 'http-server-protocol:http-server-start-error
-           :message "HTTP/2 server requires :ssl-cert and :ssl-key"))
+  (let ((cert (http2-server-ssl-cert server))
+        (key (http2-server-ssl-key server)))
+    ;; Neither: cleartext (#97).  Never by mistake.
+    (unless (eq (null cert) (null key))
+      (error 'http-server-protocol:http-server-start-error
+             :message "HTTP/2 TLS needs both :ssl-cert and :ssl-key"))
+    (when (and (%ssl-client-ca server) (not cert))
+      (error 'http-server-protocol:http-server-start-error
+             :message "HTTP/2 client certificates need :ssl-cert and :ssl-key")))
   ;; http2 (>= 2.1.14) server threads keep the *LOG-STREAM* bound here:
   ;; its "starting" / "Connected" / "Disconnected" lines go to the
   ;; server's log, not stdout (#25).
   (let ((http2/server:*log-stream* (or (http2-server-log server) *error-output*)))
     (%start-http2 server))
+  (%start-watcher server)
   (unless background
     (http-server-protocol:wait-until-stopped server))
   server)
+
+(defun %make-dispatcher (server)
+  (let ((args (list :connection-class 'http2-connect-connection
+                    :connection-args
+                    (list :app (http-server-protocol:server-app server)
+                          :server server
+                          :stream-class 'http2-connect-stream))))
+    (if (http2-server-ssl-cert server)
+        (apply #'make-instance 'http2-stack-dispatcher
+               :private-key-file (namestring (http2-server-ssl-key server))
+               :certificate-file (namestring (http2-server-ssl-cert server))
+               (append args
+                       ;; http2 >= 2.1.19 (mutual TLS, #42)
+                       (and (%ssl-client-verify server)
+                            (list :client-verify (%ssl-client-verify server)
+                                  :client-ca-file (%ssl-client-ca server)))))
+        (apply #'make-instance 'http2-cleartext-dispatcher :server server args))))
 
 (defun %start-http2 (server)
   ;; CREATE-SERVER, not START: its second value is the listening socket.
   (multiple-value-bind (handler socket)
       (http2/server:create-server
        (http-server-protocol:server-port server)
-       (apply #'make-instance
-              'http2-stack-dispatcher
-              :private-key-file
-              (namestring (http2-server-ssl-key server))
-              :certificate-file
-              (namestring (http2-server-ssl-cert server))
-              :connection-class 'http2-connect-connection
-              :connection-args
-              (list :app (http-server-protocol:server-app server)
-                    :server server
-                    :stream-class 'http2-connect-stream)
-              ;; http2 >= 2.1.19 (mutual TLS, #42)
-              (and (%ssl-client-verify server)
-                   (list :client-verify (%ssl-client-verify server)
-                         :client-ca-file (%ssl-client-ca server))))
+       (%make-dispatcher server)
        :host (http-server-protocol:server-host server)
        ;; http2 >= 2.1.15; older ones ignore it (backlog 5).
        :backlog (or (%backlog server) 128))
@@ -563,6 +668,7 @@ connection threads."
 
 (defmethod http-server-protocol:stop ((server http2-server) &key soft)
   (declare (ignore soft))
+  (%stop-watcher server)
   (let ((handler (http2-server-handler server)))
     (when handler
       (ignore-errors (http2/server:stop handler))))

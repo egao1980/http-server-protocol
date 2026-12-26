@@ -115,6 +115,15 @@
       (srv:stop s)
       (usocket:socket-close sock))))
 
+(deftest request-span-and-log-lines
+  (%with-streaming-server (port log)
+    (check-request-log (lambda (path) (raw-exchange port (get-request path :close t)))
+                       (lambda () (get-output-stream-string log))
+                       "HTTP-SERVER-BACKEND-HUNCHENTOOT")
+    (raw-exchange port (get-request "/method" :close t :method "get"))
+    (let ((text (wait-for-text (lambda () (get-output-stream-string log)) "status=501")))
+      (ok (search "request refused" text) text))))
+
 (deftest serve-log-option
   ;; #25: one :log stream per server, the same key on every backend.
   (let ((log (make-string-output-stream)))

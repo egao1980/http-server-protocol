@@ -7,7 +7,8 @@ CLOS HTTP **server** lifecycle for [cl-stack](https://github.com/egao1980/cl-sta
 | `http-server-protocol` | `serve` / `start` / `stop` / `with-server`; named routes (`make-router`, `add-route`, `mount`, `url-for`, `router-app`) |
 | `http-server-backend-hunchentoot` | **Default** — Windows + Unix |
 | `http-server-backend-woo` | Unix / libev (call `use-woo-backend`) |
-| `http-server-backend-http2` | HTTP/2 + TLS via zellerin `http2` (this repo; requires `:ssl-cert` / `:ssl-key`). **0.2.0** advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL` and dispatches RFC 8441 Extended CONNECT on `END_HEADERS` (stream stays open after 200). |
+| `http-server-backend-http2` | HTTP/2 + TLS via zellerin `http2` (this repo), or cleartext without `:ssl-cert` / `:ssl-key`. **0.2.0** advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL` and dispatches RFC 8441 Extended CONNECT on `END_HEADERS` (stream stays open after 200). |
+| `http-server-http1` | HTTP/1.1 connections over any binary stream, for backends (async, cleartext HTTP/2) |
 | `http-server-backend-async` | First-party HTTP/1.1 (+ TLS) on io-socket, event-backend-libuv and the http-protocol codec: `(serve app :backend (make-async-backend))` (0.1.1, #49) |
 
 Brief: [`cl-stack/docs/capabilities/http-server.md`](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/http-server.md).
@@ -104,11 +105,9 @@ Woo answers a request pipelined right after a chunked body from fast-http 0.3.1 
 
 `serve` / `backend-make-server` keys, same on every backend:
 
-- `:log` — stream for the server's log lines; `server-log` reads it. NIL keeps the backend default.
-  - Hunchentoot: the acceptor's message log (default `*error-output*`).
-  - Woo: vom output of the server's loop thread (default `vom:*log-stream*`).
-  - HTTP/2: app errors and http2's own lines (`starting`, `Connected`, `Disconnected`); default `*error-output*`. `http2-server-log` is the same slot. Needs http2 ≥ 2.1.14 (older ones print the connection lines to stdout).
-  - Async: log-protocol lines (`stack-log`), with the peer address and port, and per request the method, target, trace id and span id. Refused requests (400 / 431 / 501 …) at `warn` with `status` and `reason`, app errors at `error`, a closed connection at `info`, a timeout at `debug`. With `:log` the lines go to that stream; NIL uses the global `stack-log:*log-backend*`, so levels change at run time. Each request runs in a telemetry-protocol server span `http.server.request` (method, path, status).
+- `:log` — stream for the server's log lines; `server-log` reads it. NIL: the global `stack-log:*log-backend*` (`*error-output*` unless set), so levels and sinks change at run time. The same log-protocol lines on every backend (#128): app errors at `error`, refused requests (400 / 413 / 431 / 501 …) at `warn` with `status` and `reason`. Each has the peer address and port, method, target, trace id and span id. The logger is the backend's system name.
+  - Async also logs a closed connection at `info` and a timeout at `debug`.
+  - Hunchentoot's and Woo's own lines go to the same stream (default `*error-output*`, `vom:*log-stream*`); so do http2's (`starting`, `Connected`, `Disconnected`; default `*error-output*`). `http2-server-log` is the same slot as `server-log`.
 - `:backlog` — listen backlog. NIL = backend default: Hunchentoot 50, Woo 128 (also its maximum; larger values are capped), HTTP/2 128 (needs http2 ≥ 2.1.15; older ones listen with 5).
 
 ```lisp
@@ -123,6 +122,22 @@ Worker cap. Hunchentoot runs one thread per connection. Over `max-thread-count` 
 ```
 
 Woo serves every connection from one libev loop: no per-connection threads, no cap. HTTP/2 runs one thread per connection with no cap.
+
+### Request span (0.13.0, #128)
+
+Each request runs in a telemetry-protocol server span `http.server.request` with `http.request.method`, `url.path` and `http.response.status_code`, so an app's own spans have a parent. It ends as an error for a 5xx and for an app error. A WebSocket tunnel over HTTP/2: until the head. For a backend author:
+
+| Form | Use |
+|---|---|
+| `(with-request-span (&key method target peer-addr peer-port) &body body)` | around one request: span and log context |
+| `(note-response-status status)` | when the head goes out |
+| `(log-app-error server logger condition &key late)` | the app failed; `late`: after the head |
+| `(log-refused-request server logger status reason)` | answered without the app |
+| `(log-server-event server level logger message &rest fields)` | any other line |
+
+### Read timeout (#62)
+
+`(make-http2-server-backend :read-timeout 20)` (the default; NIL: none): seconds a client may send nothing in the middle of a request body. Its stream gets `RST_STREAM CANCEL`; when the whole connection is silent it is closed. For HTTP/1.1 on a cleartext listener it is the idle time of the connection. One `warn` line each on HTTP/2. The same key on `make-async-backend`.
 
 `start` with `:background nil` returns after `stop` from another thread, on every backend (#125). A backend whose own loop does not block calls `wait-until-stopped`.
 
@@ -211,8 +226,23 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 - **Contract:** the shared raw-client checks the woo and hunchentoot suites run (streaming, late abort, early 500, empty 503, unread body, request body, `Connection: close`, bad framing, bound address, port 0), bind failure, refused half TLS config and TLS. Sealed tests: `tests/async-test.lisp` (14 tests; all pass today with the woo backend standing in for `make-async-backend`). Mutual TLS (`:ssl-client-ca`, `:ssl-client-verify`) follows the "Mutual TLS" section; its test is added after 0.1.0.
 - **Not in 0.1.0:** HTTP/2, WebSocket upgrade, Windows-specific code paths beyond what io-socket gives.
 
+## Cleartext HTTP/2 (h2c, #97)
+
+`(serve app :backend (make-http2-server-backend))` with neither `:ssl-cert` nor `:ssl-key` listens in cleartext, so a gRPC server runs without TLS.
+
+- One port, two protocols: a connection that starts with the HTTP/2 preface (prior knowledge, RFC 9113 3.3) is HTTP/2; any other is HTTP/1.1, with the same app and contract. No `Upgrade: h2c` (RFC 9113 dropped it).
+- `:url-scheme` is `"http"`; `:remote-addr` / `:remote-port` are the client's.
+- One of `:ssl-cert` / `:ssl-key` alone, or a client CA without them, is a start error.
+- HTTP/1.1 comes from the system `http-server-http1`: `(serve-connection server stream &key logger scheme remote-addr remote-port extra connection-error stop-p busy)` answers the requests on any binary stream. The async backend uses it too.
+
 ## Changes
 
+- `http-server-protocol` 0.13.0: `with-request-span`, `note-response-status`, `log-app-error`, `log-refused-request`, `log-server-event` (#128). Depends on log-protocol and telemetry-protocol. `:log` NIL means the global log-protocol backend.
+- `http-server-http1` 0.1.0: new system, the HTTP/1.1 connection code of the async backend (#97).
+- `http-server-backend-http2` 0.12.0: cleartext listener (#97), request span and log lines, 413 and 501 included (#128), `:read-timeout` (#62).
+- `http-server-backend-hunchentoot` 0.9.0, `http-server-backend-woo` 0.9.0: request span, log-protocol lines (#128).
+- Hunchentoot, Woo, async: with a client CA, a client that resumes its TLS session is served; its handshake failed. The context comes from `cl-stack-ssl:make-tls-server-context` (3.5.9.30) (#112).
+- `http-server-backend-async` 0.3.0: on `http-server-http1` and the shared span and log forms (#128, #97).
 - `http-server-protocol` 0.12.0: new exports `response-body-length` (#123) and `wait-until-stopped` (#125).
 - `http-server-backend-hunchentoot` 0.8.0: `HEAD`, a missing file, `:background nil`, short bodies, replies without a body, odd escapes and method case as under "Response errors" (#123, #127, #125, #116). A list body goes out with its `Content-Length`, not chunked. `:ssl-cert` without `:ssl-key` (or the reverse), and a client CA without both, are start errors; they gave a plaintext server (#124). Windows, through usocket 0.9.0.6: a port in use is refused for a wildcard bind too (#105), a child process does not keep the port (#121), a restart under a redialling client answers (#115), `stop` ends idle keep-alive workers (#120).
 - `http-server-backend-woo` 0.8.0: `HEAD` gets the head only (#123); a missing file is a 500 with a body (#127); a list body has a `Content-Length`, a reply without a body is complete (#116).

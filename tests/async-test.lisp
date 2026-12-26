@@ -68,6 +68,11 @@
       (%with-async (port)
         (check-early-500 port path)))))
 
+(deftest async-request-span-and-log-lines
+  (%with-async (port)
+    (check-request-log (lambda (path) (raw-exchange port (get-request path :close t)))
+                       #'%logged "HTTP-SERVER-BACKEND-ASYNC")))
+
 (deftest async-refusals-are-logged
   ;; #113: a refused request leaves one line with its status and the peer.
   (dolist (case '(("GARBAGE" "status=400")
@@ -311,6 +316,10 @@ optional client CERTIFICATE and KEY → the reply up to the line holding UNTIL."
                             :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
                             :backend (async:make-async-backend :ssl-client-ca (namestring (%pki "ca.crt"))
                                                                :ssl-client-verify verify)))
+
+(deftest async-mutual-tls-session-resumption
+  (check-tls-session-resumption
+   (lambda (ca) (async:make-async-backend :ssl-client-ca ca))))
 
 (deftest async-mutual-tls-required
   #+windows (skip "TLS test client: Windows")

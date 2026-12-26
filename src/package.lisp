@@ -121,6 +121,11 @@
            #:request-body-expected-media-type
            #:request-body-content-type
            #:response-body-length
-           #:wait-until-stopped))
+           #:wait-until-stopped
+           #:with-request-span
+           #:note-response-status
+           #:log-server-event
+           #:log-app-error
+           #:log-refused-request))
 
 (in-package #:http-server-protocol)

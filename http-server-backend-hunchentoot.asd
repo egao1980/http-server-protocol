@@ -1,12 +1,12 @@
 (defsystem "http-server-backend-hunchentoot"
-  :version "0.8.0"
+  :version "0.9.0"
   :description "http-server-protocol backend — Hunchentoot via Clack handler"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "http-server-protocol" "0.12.0")
+  :depends-on ((:version "http-server-protocol" "0.13.0")
                ;; first: the stack's OpenSSL for Hunchentoot's cl+ssl; TLS
                ;; defaults on the mutual TLS context
-               (:version "cl-stack-ssl" "3.5.9.10")
+               (:version "cl-stack-ssl" "3.5.9.30")
                ;; internals listed in src/backend-hunchentoot/backend.lisp (#60);
                ;; cl-repo.lock holds the exact versions
                (:version "clack-handler-hunchentoot" "0.5.0")

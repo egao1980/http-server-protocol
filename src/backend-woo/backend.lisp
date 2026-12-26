@@ -205,54 +205,54 @@ the start of a stream (#116)."
   "SSL_CTX that asks for (and with :REQUIRED demands) a client certificate
 from SERVER's client CA, or NIL."
   (let ((ca (%ssl-client-ca server)))
-    (when ca
-      (cl+ssl:ensure-initialized)
-      (let ((ctx (cl+ssl:make-context
-                  :verify-mode (if (eq (%ssl-client-verify server) :optional)
-                                   cl+ssl:+ssl-verify-peer+
-                                   (logior cl+ssl:+ssl-verify-peer+
-                                           cl+ssl:+ssl-verify-fail-if-no-peer-cert+))
-                  :verify-location ca)))
-        (cl-stack-ssl:apply-tls-defaults :context ctx)
-        ctx))))
+    (and ca
+         (cl-stack-ssl:make-tls-server-context
+          :client-ca ca :client-verify (%ssl-client-verify server)))))
 
-(defun %wrap-app (app)
+(defparameter +logger+ "HTTP-SERVER-BACKEND-WOO" "The logger of this backend's lines.")
+
+(defun %answer (server env responder)
+  "Call SERVER's app with ENV and send its response through RESPONDER, Woo's.
+An error before the head is a 500 (Woo's own has an empty body, #25)."
+  (let ((socket (getf env :clack.io))
+        (head-sent nil))
+    (flet ((send (head)
+             (setf head (%woo-response env (%check-response head)))
+             (%note-close env head)
+             (note-response-status (first head))
+             (let ((writer (funcall responder head)))
+               (setf head-sent t)
+               (cond
+                 ((%head-request-p env)
+                  (%head-writer socket (and (functionp writer) writer)))
+                 ((functionp writer)
+                  (when (%close-head-p head)
+                    (setf writer (%closing-writer writer socket)))
+                  (lambda (body &rest args)
+                    (%check-chunk body)
+                    (apply writer body args)))))))
+      (handler-case
+          (let ((response (funcall (server-app server) env)))
+            (if (functionp response)
+                (funcall response #'send)
+                (send (%complete-response response))))
+        (error (e)
+          (log-app-error server +logger+ e :late head-sent)
+          (cond (head-sent (%abort-socket socket))
+                (t (note-response-status 500)
+                   (funcall responder (%woo-response env +internal-error+)))))))))
+
+(defun %wrap-app (server)
+  "SERVER's app as Woo should call it: every response is a delayed one, so one
+span covers the app and its reply."
   (lambda (raw-env)
-   (let ((env (%peer-env raw-env)))
-    (handler-case
-        (let ((response (funcall app env)))
-          (if (functionp response)
-              (lambda (responder)
-                (let ((head-sent nil))
-                  (handler-case
-                      (funcall response
-                               (lambda (head)
-                                 (setf head (%woo-response env (%check-response head)))
-                                 (%note-close env head)
-                                 (let ((writer (funcall responder head)))
-                                   (setf head-sent t)
-                                   (cond
-                                     ((%head-request-p env)
-                                      (%head-writer (getf env :clack.io) (and (functionp writer) writer)))
-                                     ((functionp writer)
-                                      (when (%close-head-p head)
-                                        (setf writer (%closing-writer
-                                                      writer (getf env :clack.io))))
-                                      (lambda (body &rest args)
-                                        (%check-chunk body)
-                                        (apply writer body args)))))))
-                    (error (e)
-                      (vom:error "~A~:[~; (after the response head; connection aborted)~]"
-                                 e head-sent)
-                      (if head-sent
-                          (%abort-socket (getf env :clack.io))
-                          (funcall responder (%woo-response env +internal-error+)))))))
-              (%note-close env (%woo-response env (%check-response (%complete-response response))))))
-      ;; An app error or a bad list body before any head (#25): Woo's own
-      ;; 500 has an empty body.
-      (error (e)
-        (vom:error "~A" e)
-        (%woo-response env +internal-error+))))))
+    (lambda (responder)
+      (let ((env (%peer-env raw-env)))
+        (with-request-span (:method (string (getf env :request-method))
+                            :target (getf env :request-uri)
+                            :peer-addr (getf env :remote-addr)
+                            :peer-port (getf env :remote-port))
+          (%answer server env responder))))))
 
 ;;; Start (#24).  The listening socket is bound here, in the caller: a bind
 ;;; failure is an HTTP-SERVER-BIND-ERROR from START, and connections queue
@@ -299,7 +299,7 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
     (unwind-protect
          (catch '%stop
            (flet ((run-woo ()
-                    (apply #'clack.handler.woo:run (%wrap-app (server-app server))
+                    (apply #'clack.handler.woo:run (%wrap-app server)
                            :address (server-host server) :port (server-port server)
                            :fd fd :debug nil
                            ;; Woo asserts a backlog of at most 128 (its default).

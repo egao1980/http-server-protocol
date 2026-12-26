@@ -32,10 +32,6 @@ TLS, as on the woo backend."))
    (changed :initform (cc:make-condition-variable :name "async-server")
             :reader %changed
             :documentation "Broadcast when a connection ends and when the loop ends.")
-   (log-lock :initform (cc:make-lock :name "async-server log") :reader %log-lock)
-   (log-backend :initform nil :accessor %log-backend
-                :documentation "A log-protocol stream backend on SERVE's :LOG, or NIL: the
-global STACK-LOG:*LOG-BACKEND*.")
    (stopping :initform nil :accessor %stopping)
    (listener :initform nil :accessor %listener)
    (event-backend :initform nil :accessor %event-backend)
@@ -91,20 +87,8 @@ response is done when its function returns."
                  :read-timeout (%backend-read-timeout backend)))
 
 (defun %log (server level message &rest fields)
-  "One log-protocol line at LEVEL (:debug :info :warn :error) with MESSAGE and
-FIELDS (a plist) plus the server port, this package as the logger (#122).
-With SERVE's :LOG stream the line goes there; otherwise to the global
-log-protocol backend.  The connection's context (peer, method, target, trace)
-comes from STACK-LOG:WITH-CONTEXT."
-  (let ((fields (list* :server-port (server-port server) fields))
-        (backend (%log-backend server)))
-    (flet ((emit ()
-             (stack-log:log-record level "HTTP-SERVER-BACKEND-ASYNC" message fields)))
-      (if backend
-          (cc:with-lock ((%log-lock server))
-            (let ((stack-log:*log-backend* backend))
-              (emit)))
-          (emit)))))
+  "One log line of this backend (LOG-SERVER-EVENT)."
+  (apply #'http-server-protocol:log-server-event server level +logger+ message fields))
 
 (defun %ip-text (octets)
   "OCTETS (4 or 16, network order) as text (RFC 5952 for IPv6), or NIL."
@@ -113,39 +97,17 @@ comes from STACK-LOG:WITH-CONTEXT."
 ;;; TLS (cl+ssl as cl-stack-ssl loads it, as the woo and hunchentoot
 ;;; backends make their contexts).
 
-(defun %verify-args (server)
-  (let ((ca (%ssl-client-ca server)))
-    (if ca
-        (list :verify-mode (if (eq (%ssl-client-verify server) :optional)
-                               cl+ssl:+ssl-verify-peer+
-                               (logior cl+ssl:+ssl-verify-peer+
-                                       cl+ssl:+ssl-verify-fail-if-no-peer-cert+))
-              :verify-location ca)
-        (list :verify-mode cl+ssl:+ssl-verify-none+))))
-
 (defun %make-tls-context (server)
   "The SSL_CTX for SERVER's :SSL-CERT and :SSL-KEY, or NIL without TLS."
-  (let ((cert (%ssl-cert server))
-        (key (%ssl-key server)))
-    (when cert
-      (dolist (file (list cert key))
-        (unless (probe-file file)
-          (error 'http-server-start-error
-                 :message (format nil "async: TLS file not found: ~A" file))))
-      (let ((ctx nil))
-        (handler-case
-            (progn
-              (cl+ssl:ensure-initialized)
-              (setf ctx (apply #'cl+ssl:make-context
-                               :certificate-chain-file (namestring cert)
-                               :private-key-file (namestring key)
-                               (%verify-args server)))
-              (cl-stack-ssl:apply-tls-defaults :context ctx)
-              ctx)
-          (error (e)
-            (when ctx (cl+ssl:ssl-ctx-free ctx))
-            (error 'http-server-start-error
-                   :message (format nil "async: TLS context: ~A" e))))))))
+  (when (%ssl-cert server)
+    (handler-case
+        (cl-stack-ssl:make-tls-server-context
+         :certificate (%ssl-cert server) :key (%ssl-key server)
+         :client-ca (%ssl-client-ca server)
+         :client-verify (and (%ssl-client-ca server)
+                             (or (%ssl-client-verify server) :required)))
+      (cl-stack-ssl:tls-error (e)
+        (error 'http-server-start-error :message (format nil "async: ~A" e))))))
 
 ;;; Start and stop.
 
@@ -181,8 +143,6 @@ comes from STACK-LOG:WITH-CONTEXT."
                            :port (io:socket-listener-port listener))
     (setf (%tls-context server) ctx
           (%listener server) listener
-          (%log-backend server) (and (server-log server)
-                                     (stack-log:make-stream-log-backend :stream (server-log server)))
           (%stopping server) nil
           (%connections server) '()
           (%permits server) (cc:make-semaphore :name "async-server workers"

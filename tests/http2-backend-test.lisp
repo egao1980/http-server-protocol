@@ -3,14 +3,14 @@
 (deftest backend-class
   (ok (typep (make-http2-server-backend) 'http2-server-backend)))
 
-(deftest make-server-needs-certs-on-start
+(deftest make-server-makes-an-http2-server
+  ;; #97: no certificate is cleartext (h2c), so START without one no longer
+  ;; signals; a half TLS config does (h2c-half-tls-config-still-refused).
   (let* ((b (make-http2-server-backend))
          (s (http-server-protocol:backend-make-server
-             b :host "127.0.0.1" :port 1
+             b :host "127.0.0.1" :port 0
              :app (lambda (env) (declare (ignore env)) '(200 nil ("ok"))))))
-    (ok (typep s 'http2-server))
-    (ok (signals (http-server-protocol:start s)
-                 'http-server-protocol:http-server-start-error))))
+    (ok (typep s 'http2-server))))
 
 (deftest connect-method-p-accepts-keyword-and-string
   (ok (connect-method-p :connect))
@@ -428,6 +428,20 @@
       (multiple-value-bind (status body code) (%fetch port "/ok")
         (ok (and (eq :ok status) (eql 200 code) (equal "partial done" body))
             "server still answers")))))
+
+(deftest h2-request-span-and-log-lines
+  (%with-h2 (port :max-request-body-bytes 2)
+    (flet ((logged () (get-output-stream-string *h2-log*)))
+      (http-server-protocol/tests/raw:check-request-log
+       (lambda (path) (%fetch port path)) #'logged "HTTP-SERVER-BACKEND-HTTP2")
+      (loop for (method content status) in '(("POST" "abc" "status=413")
+                                             ("BREW" nil "status=501"))
+            do (logged)
+               (%fetch port "/echo" :method method :content content)
+               (let ((text (http-server-protocol/tests/raw:wait-for-text #'logged status)))
+                 (ok (= 1 (http-server-protocol/tests/raw:count-of "request refused" text))
+                     text)
+                 (ok (search status text) text))))))
 
 (deftest h2-refused-streams-leave-the-table
   ;; #62: a client that never ends its refused streams keeps nothing here.
