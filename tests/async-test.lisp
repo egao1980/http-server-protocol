@@ -157,13 +157,33 @@
                                                        :log (make-broadcast-stream))
    #'answers-ok-p))
 
+(defun %idle-connection (port)
+  "A socket whose GET /ok was answered; the connection stays open."
+  (let* ((socket (usocket:socket-connect "127.0.0.1" port
+                                         :element-type '(unsigned-byte 8) :timeout 5))
+         (stream (usocket:socket-stream socket)))
+    (write-sequence (map '(vector (unsigned-byte 8)) #'char-code (get-request "/ok"))
+                    stream)
+    (finish-output stream)
+    (read-byte stream)
+    socket))
+
 (deftest async-stop-during-loop-exit
-  ;; Exercise the handoff between the stopping thread and the loop owner.
-  (dotimes (i 30)
-    (let ((server (srv:serve #'contract-app :backend (async:make-async-backend)
-                                            :host "127.0.0.1" :port 0
-                                            :log (make-broadcast-stream))))
-      (ok (eq server (srv:stop server))))))
+  ;; #135: the loop owner closed the loop between STOP and WAKE.  It shows with
+  ;; idle connections, whose last task wakes the loop just then: 144 of 1000
+  ;; stops failed with four of them, none without.
+  (let ((failures '()))
+    (dotimes (i 120)
+      (let* ((server (srv:serve #'contract-app :backend (async:make-async-backend)
+                                               :host "127.0.0.1" :port 0
+                                               :log (make-broadcast-stream)))
+             (sockets (loop repeat 4
+                            collect (%idle-connection (srv:server-port server)))))
+        (handler-case (srv:stop server)
+          (error (e)
+            (push (princ-to-string e) failures)))
+        (mapc #'usocket:socket-close sockets)))
+    (ok (null failures) (format nil "stops that failed: ~S" failures))))
 
 (deftest async-port-0-reports-the-bound-port
   (%with-async (port)
