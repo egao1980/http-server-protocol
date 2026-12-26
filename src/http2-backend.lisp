@@ -226,7 +226,8 @@ notes each client's address (#41)."))
     (http2/core:write-window-update-frame (http2/core:get-connection stream) octets)))
 
 (defun %refuse-body (stream)
-  "413 and RST_STREAM NO_ERROR, once."
+  "413 and RST_STREAM NO_ERROR, once.  The stream leaves http2's table (#62):
+http2 drops the DATA still on its way."
   (unless (http2-stream-body-refused-p stream)
     (setf (http2-stream-body-refused-p stream) t)
     (let ((conn (http2/core:get-connection stream)))
@@ -236,7 +237,8 @@ notes each client's address (#41)."))
                                  '("Payload Too Large") nil (lambda ()))
             (http2/core:write-rst-stream-frame stream http2/core:+no-error+)
             (http2/core:flush-http2-data conn))
-        (error (e) (%log-app-error conn e nil))))))
+        (error (e) (%log-app-error conn e nil)))
+      (http2/core:close-http2-stream stream :reset))))
 
 (defun %apply-body-data (stream octets next)
   "Limit request bodies. After CONNECT dispatch, DATA belongs to the tunnel."

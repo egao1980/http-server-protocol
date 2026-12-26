@@ -429,6 +429,37 @@
         (ok (and (eq :ok status) (eql 200 code) (equal "partial done" body))
             "server still answers")))))
 
+(deftest h2-refused-streams-leave-the-table
+  ;; #62: a client that never ends its refused streams keeps nothing here.
+  (let* ((server (make-instance 'http2-server :max-request-body-bytes 2
+                                              :log (make-broadcast-stream)))
+         (connection (make-instance 'http2-connect-connection
+                                    :server server
+                                    :network-stream (make-broadcast-stream)
+                                    :app (lambda (env) (declare (ignore env))
+                                           (error "not called")))))
+    (loop for id from 1 by 2 repeat 5
+          for stream = (make-instance 'http2-connect-stream
+                                      :connection connection :stream-id id
+                                      :method "POST" :state 'open)
+          do (push stream (http2/core:get-streams connection))
+             (http2/core:apply-data-frame stream (%octets-of "abcd") 0 4))
+    (ok (null (http2/core:get-streams connection))))
+  (%with-h2 (port :max-request-body-bytes 1000)
+    ;; the refused frame may also be the last one
+    (loop repeat 3
+          for (status nil code)
+            = (multiple-value-list
+               (%fetch port "/echo" :method "POST" :content (%octets-of (make-string 1500 :initial-element #\a))))
+          do (ok (or (eql 413 code) (eq :error status))))
+    (ok (eql 200 (nth-value 2 (%fetch port "/ok"))) "the server still answers")))
+
+(deftest h2-query-reaches-the-app
+  ;; #118: http2's client dropped it.
+  (%with-h2 (port)
+    (ok (equal "path=/path/x query=q=1&r=%20"
+               (nth-value 1 (%fetch port "/path/x?q=1&r=%20"))))))
+
 (deftest h2-tunnel-data-has-no-request-body-limit
   (let* ((tunnel nil)
          (server (make-instance 'http2-server :max-request-body-bytes 2))
