@@ -128,6 +128,12 @@
   (%with-async (port)
     (check-file-body port)))
 
+(deftest async-odd-replies-and-requests
+  (%with-async (port)
+    (check-short-body port)
+    (check-bodyless-status port)
+    (check-odd-requests port)))
+
 (deftest async-foreground-start-blocks-until-stop
   (check-foreground-start
    (srv:backend-make-server (async:make-async-backend) :host "127.0.0.1" :port 0

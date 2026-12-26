@@ -130,16 +130,27 @@ when the response is already complete."
     (when (and close writer) (%abort-socket socket))))
 
 (defun %woo-response (env response)
-  "RESPONSE, a checked (status headers [body]), as Woo should get it."
+  "RESPONSE, a checked (status headers [body]), as Woo should get it.  A list
+body goes as one octet vector, with a Content-Length: Woo sends a list in
+chunks, an empty one too (#116)."
   (destructuring-bind (status headers &optional (body nil body-p)) response
     (let ((headers (copy-list headers)))
       (cond
         ((%head-request-p env) (%head-response status headers body body-p))
         ((not body-p) (list status headers))
-        ((and (consp body)
-              (some (lambda (chunk) (typep chunk '(vector (unsigned-byte 8)))) body))
-         (list status headers (%list-octets body)))
+        ((consp body)
+         (let ((octets (%list-octets body)))
+           (cond ((zerop (length octets)) (list status headers nil))
+                 (t (setf (getf headers :content-length) (length octets))
+                    (list status headers octets)))))
         (t (list status headers body))))))
+
+(defun %complete-response (response)
+  "RESPONSE as the app returned it, with a body: without one Woo takes it for
+the start of a stream (#116)."
+  (if (and (consp response) (null (cddr response)))
+      (list (first response) (second response) nil)
+      response))
 
 (defun %abort-socket (socket)
   "Close SOCKET after the bytes already queued are written."
@@ -236,7 +247,7 @@ from SERVER's client CA, or NIL."
                       (if head-sent
                           (%abort-socket (getf env :clack.io))
                           (funcall responder (%woo-response env +internal-error+)))))))
-              (%note-close env (%woo-response env (%check-response response)))))
+              (%note-close env (%woo-response env (%check-response (%complete-response response))))))
       ;; An app error or a bad list body before any head (#25): Woo's own
       ;; 500 has an empty body.
       (error (e)

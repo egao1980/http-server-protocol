@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -159,6 +159,18 @@ no limit)."
        (list 200 '(:content-type "text/plain") (contract-file)))
       ((string= path "/missing-file")
        '(200 (:content-type "text/plain") #p"/nonexistent/x.txt"))
+      ((string= path "/short")
+       (lambda (responder)
+         (let ((w (funcall responder '(200 (:content-type "text/plain"
+                                            :content-length 10)))))
+           (funcall w "abc" :close t))))
+      ((string= path "/method")
+       (list 200 (list :content-type "text/plain")
+             (list (format nil "method=~S" (getf env :request-method)))))
+      ((eql 0 (search "/status/" path))
+       (list (parse-integer path :start 8) '()))
+      ((eql 0 (search "/status-empty/" path))
+       (list (parse-integer path :start 14) '() '("")))
       ((string= path "/string-length")
        (list 200 '(:content-type "text/plain" :content-length "3")
              (%octets 1 2 3)))
@@ -570,6 +582,51 @@ app error before the head, like any other."
   (let ((text (raw-exchange port (get-request "/missing-file" :close t))))
     (rove:ok (not (search "hunchentoot" (string-downcase text)))
              "missing file: no software name")))
+
+(defun check-short-body (port)
+  "#116: a streamed body shorter than its Content-Length ends the connection:
+the next reply must not fill it up."
+  (multiple-value-bind (text closed-p)
+      (raw-exchange port (concatenate 'string (get-request "/short")
+                                      (get-request "/server" :close t)))
+    (rove:ok closed-p "short body: the connection closes")
+    (if (find "content-length: 10" (%head-lines text) :test #'string=)
+        (rove:ok (= 1 (count-of "HTTP/1.1" text)) "short body: no second reply in it")
+        (rove:ok (search +last-chunk+ text) "short body: the backend frames it itself"))))
+
+(defun check-bodyless-status (port)
+  "#116: a reply without a body has no Content-Type the app did not give, and
+is not chunked."
+  (dolist (status '(304 308 404 405 416))
+    (dolist (prefix '("/status/" "/status-empty/"))
+      (let* ((path (format nil "~A~D" prefix status))
+             (text (raw-exchange port (get-request path :close t)))
+             (lines (%head-lines text)))
+        (rove:ok (eql 0 (search (format nil "HTTP/1.1 ~D" status) text))
+                 (format nil "~A: ~D" path status))
+        (rove:ok (notany (lambda (line) (eql 0 (search "content-type:" line))) lines)
+                 (format nil "~A: no Content-Type ~S" path lines))
+        (rove:ok (notany (lambda (line) (eql 0 (search "transfer-encoding:" line))) lines)
+                 (format nil "~A: not chunked" path))
+        (rove:ok (string= "" (subseq text (or (header-end text) 0)))
+                 (format nil "~A: no body" path))))))
+
+(defun check-odd-requests (port)
+  "#116: an escape past U+10FFFF is the app's to judge, in path and query; a
+method is case-sensitive (RFC 9110 9.1), so get is not GET."
+  (dolist (path '("/path/%F4%90%80%80" "/path/x?q=%F4%90%80%80" "/path/%F7%BF%BF%BF"))
+    (let ((text (raw-exchange port (get-request path :close t))))
+      (rove:ok (eql 0 (search "HTTP/1.1 200" text)) (format nil "~A: reaches the app" path))
+      (rove:ok (search "path=/path/" text) (format nil "~A: the app's body" path))))
+  (let ((text (raw-exchange port (get-request "/path/%F4%8F%BF%BF" :close t))))
+    (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "U+10FFFF: 200"))
+  (let ((text (raw-exchange port (get-request "/method" :close t :method "get"))))
+    (rove:ok (eql 0 (search "HTTP/1.1 " text)) "get: an answer")
+    (rove:ok (not (search "method=:GET" text)) (format nil "get is not GET: ~S" text))
+    (rove:ok (not (search "hunchentoot" (string-downcase text)))
+             "get: no software name"))
+  (rove:ok (search "method=:GET" (raw-exchange port (get-request "/method" :close t)))
+           "GET is :GET"))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns

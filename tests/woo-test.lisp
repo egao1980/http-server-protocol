@@ -126,6 +126,11 @@
   (deftest woo-file-body
     (%with-woo (port)
       (check-file-body port)))
+  (deftest woo-odd-replies-and-requests
+    (%with-woo (port)
+      (check-short-body port)
+      (check-bodyless-status port)
+      (check-odd-requests port)))
 
   ;; #23: TLS settings are honoured or refused, never dropped.
 

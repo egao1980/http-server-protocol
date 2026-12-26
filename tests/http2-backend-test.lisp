@@ -271,6 +271,24 @@
         (when (string= method "GET")
           (ok (equal "Internal Server Error" body)))))))
 
+(deftest h2-odd-replies-and-requests
+  ;; #116, the rows that exist without HTTP/1.1 framing.
+  (%with-h2 (port)
+    (dolist (path '("/status/304" "/status/308" "/status-empty/404"))
+      (multiple-value-bind (status body code headers) (%fetch port path)
+        (declare (ignore body))
+        (ok (eq :ok status) (format nil "~A completes" path))
+        (ok (eql code (parse-integer path :start (1+ (position #\/ path :from-end t)))))
+        (ok (null (assoc "content-type" headers :test #'string-equal)))))
+    (multiple-value-bind (status body code) (%fetch port "/path/%F4%90%80%80")
+      (declare (ignore body))
+      (ok (eq :ok status))
+      (ok (eql 200 code) "the escape reaches the app"))
+    (multiple-value-bind (status body code) (%fetch port "/method" :method "get")
+      (declare (ignore code))
+      (ok (eq :ok status))
+      (ok (not (search "method=:GET" body)) (format nil "get is not GET: ~S" body)))))
+
 (deftest h2-path-info-is-decoded
   ;; #114: as the async backend (#98): %XX decoded, + stays, the query raw,
   ;; a bad escape kept as sent.  The h2 client sends the path without its

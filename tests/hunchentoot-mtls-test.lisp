@@ -7,9 +7,9 @@
   (namestring (asdf:system-relative-pathname "http-server-protocol"
                                              (format nil "tests/certs/~a" name))))
 
-(defun %tls-get (port &key certificate key (path "/") (until "hello"))
-  "GET PATH over TLS with cl+ssl → the response text up to the line holding
-UNTIL, or signals."
+(defun %tls-get (port &key certificate key (path "/"))
+  "GET PATH over TLS with cl+ssl → the response text (head, then its
+Content-Length of body), or signals."
   (let ((socket (usocket:socket-connect "127.0.0.1" port :element-type '(unsigned-byte 8)
                                                          :timeout 5)))
     (unwind-protect
@@ -31,10 +31,14 @@ UNTIL, or signals."
                            (force-output tls)
                            (with-output-to-string (out)
                              (handler-case
-                                 (loop for line = (read-line tls nil)
-                                       while line
-                                       do (write-line line out)
-                                       until (search until line))
+                                 (let ((length 0))
+                                   (loop for line = (string-right-trim '(#\Return) (read-line tls nil ""))
+                                         do (write-line line out)
+                                            (when (eql 0 (search "content-length:" line :test #'char-equal))
+                                              (setf length (parse-integer line :start 15)))
+                                         until (string= line ""))
+                                   (loop repeat length
+                                         do (write-char (read-char tls) out)))
                                (cl-stack-ssl:cl+ssl-error () nil))))
                       (close tls))))
              (cl+ssl:ssl-ctx-free ctx)))
@@ -104,14 +108,14 @@ UNTIL, or signals."
            (sleep 0.1)
            (testing "no client certificate: the handshake works"
              (ok (search "hello" (%tls-get port)) "open route")
-             (ok (search "cert=none verified=no" (%tls-get port :path "/who" :until "verified=")))
-             (let ((text (%tls-get port :path "/mtls" :until "client certificate")))
+             (ok (search "cert=none verified=no" (%tls-get port :path "/who")))
+             (let ((text (%tls-get port :path "/mtls")))
                (ok (search " 403" text) "route that needs one: 403")
                (ok (search "application/problem+json" text))))
            (testing "a client certificate from the CA"
              (let ((args (list :certificate (%cert "client.crt") :key (%cert "client.key"))))
                (ok (search "cert=der verified=yes"
-                           (apply #'%tls-get port :path "/who" :until "verified=" args))
+                           (apply #'%tls-get port :path "/who" args))
                    "peer certificate in the env, verified")
                (ok (search "hello" (apply #'%tls-get port :path "/mtls" args))
                    "route that needs one: 200"))))

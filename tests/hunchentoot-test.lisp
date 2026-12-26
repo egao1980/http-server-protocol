@@ -323,3 +323,9 @@
 (deftest file-body
   (%with-streaming-server (port log)
     (check-file-body port)))
+
+(deftest odd-replies-and-requests
+  (%with-streaming-server (port log)
+    (check-short-body port)
+    (check-bodyless-status port)
+    (check-odd-requests port)))
