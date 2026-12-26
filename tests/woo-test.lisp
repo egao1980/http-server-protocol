@@ -120,6 +120,17 @@
   (deftest woo-body-shapes
     (%with-woo (port)
       (check-body-shapes port)))
+  (deftest woo-head-has-no-body
+    (%with-woo (port)
+      (check-head-has-no-body port)))
+  (deftest woo-file-body
+    (%with-woo (port)
+      (check-file-body port)))
+  (deftest woo-odd-replies-and-requests
+    (%with-woo (port)
+      (check-short-body port)
+      (check-bodyless-status port)
+      (check-odd-requests port)))
 
   ;; #23: TLS settings are honoured or refused, never dropped.
 
@@ -170,24 +181,11 @@
         (usocket:socket-close taken))))
 
   (deftest woo-foreground-start-and-stop
-    (let* ((server (srv:backend-make-server
-                    (http-server-backend-woo:make-woo-backend)
-                    :host "127.0.0.1" :port (free-port) :app #'contract-app
-                    :log (make-broadcast-stream)))
-           (returned nil)
-           (thread (stack-concurrency:make-thread
-                    (lambda ()
-                      (srv:start server :background nil)
-                      (setf returned t))
-                    :name "woo foreground")))
-      (loop repeat 100 until (srv:running-p server) do (sleep 0.01))
-      (ok (srv:running-p server))
-      (sleep 0.1)
-      (check-streaming-ok (srv:server-port server))
-      (srv:stop server)
-      (stack-concurrency:join-thread thread)
-      (ok returned "START returns after STOP")
-      (ng (srv:running-p server))
+    (let ((server (srv:backend-make-server
+                   (http-server-backend-woo:make-woo-backend)
+                   :host "127.0.0.1" :port (free-port) :app #'contract-app
+                   :log (make-broadcast-stream))))
+      (check-foreground-start server #'answers-ok-p)
       (ok (%port-free-p (srv:server-port server)) "listener closed")))
 
   (deftest woo-loop-exit-clears-running

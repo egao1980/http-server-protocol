@@ -85,6 +85,8 @@
                   do (sleep 0.02))
             (ok (= 1 (count-of "request refused" text)) text)
             (ok (search status text) text)
+            (ok (search " HTTP-SERVER-BACKEND-ASYNC - " text)
+                (format nil "the logger is the library (#122): ~A" text))
             (ok (search "peer-addr=127.0.0.1" text) text)))))))
 
 (deftest async-empty-503-keeps-empty-body
@@ -117,6 +119,27 @@
 (deftest async-body-shapes
   (%with-async (port)
     (check-body-shapes port)))
+
+(deftest async-head-has-no-body
+  (%with-async (port)
+    (check-head-has-no-body port)))
+
+(deftest async-file-body
+  (%with-async (port)
+    (check-file-body port)))
+
+(deftest async-odd-replies-and-requests
+  (%with-async (port)
+    (check-short-body port)
+    (check-bodyless-status port)
+    (check-odd-requests port)))
+
+(deftest async-foreground-start-blocks-until-stop
+  (check-foreground-start
+   (srv:backend-make-server (async:make-async-backend) :host "127.0.0.1" :port 0
+                                                       :app #'contract-app
+                                                       :log (make-broadcast-stream))
+   #'answers-ok-p))
 
 (deftest async-port-0-reports-the-bound-port
   (%with-async (port)

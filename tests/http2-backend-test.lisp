@@ -20,22 +20,21 @@
   (ng (connect-method-p "POST")))
 
 (deftest extended-connect-request-p-from-env
-  (let ((headers (make-hash-table :test 'equal)))
-    (setf (gethash "protocol" headers) "websocket")
-    (ok (extended-connect-request-p
-         (list :request-method :connect :headers headers)))
-    (ok (extended-connect-request-p
-         (list :request-method "CONNECT" :protocol "websocket")))
-    (ng (extended-connect-request-p
-         (list :request-method :connect :protocol "connect-udp")))
-    (ng (extended-connect-request-p
-         (list :request-method :get :protocol "websocket")))))
+  (ok (extended-connect-request-p
+       (list :request-method :connect :protocol "websocket")))
+  (ok (extended-connect-request-p
+       (list :request-method "CONNECT" :protocol "websocket")))
+  (ng (extended-connect-request-p
+       (list :request-method :connect :protocol "connect-udp")))
+  (ng (extended-connect-request-p
+       (list :request-method :get :protocol "websocket"))))
 
-(deftest env-connect-protocol-reads-headers
+(deftest env-connect-protocol-is-the-pseudo-header
+  ;; #126: a header field named protocol is the client's, not the pseudo-header.
   (let ((headers (make-hash-table :test 'equal)))
     (setf (gethash "protocol" headers) "websocket")
-    (ok (equal "websocket"
-               (env-connect-protocol (list :headers headers))))
+    (ok (null (env-connect-protocol (list :headers headers))))
+    (ng (extended-connect-request-p (list :request-method :connect :headers headers)))
     (ok (equal "websocket"
                (env-connect-protocol (list :protocol "websocket"))))))
 
@@ -56,7 +55,7 @@
       (ok (equal "websocket" (http2-stream-protocol stream)))
       (add ":protocol" "websocket")
       (ok (equal "websocket" (http2-stream-protocol stream)))
-      (ok (equal "websocket" (gethash "protocol" headers)))
+      (ok (null (gethash "protocol" headers)) "no table entry for the pseudo-header")
       (ok (null (http2-stream-request-header-list stream)))
       (add "x-tag" "2")
       (add "x-id" "a")
@@ -65,6 +64,21 @@
       (let ((fields '(("x-tag" . "2") ("x-id" . "a") ("x-tag" . "1"))))
         (ok (equal fields (http2-stream-request-header-list stream)))
         (ok (equal fields (http2-stream-request-header-list stream)))))))
+
+(deftest protocol-field-is-an-ordinary-header
+  ;; #126: only :protocol is the RFC 8441 pseudo-header.
+  (let* ((env nil)
+         (conn (make-instance 'http2-connect-connection
+                              :network-stream (make-broadcast-stream)
+                              :app (lambda (e) (setf env e) (constantly nil))))
+         (stream (make-instance 'http2-connect-stream :connection conn
+                                                      :stream-id 1 :method "CONNECT")))
+    (http2/core:add-header conn stream "protocol" "websocket")
+    (ok (null (http2-stream-protocol stream)))
+    (ok (equal '(("protocol" . "websocket")) (http2-stream-request-header-list stream)))
+    (ok (equal "websocket" (gethash "protocol" (http2-stream-request-headers stream))))
+    (http2/core:process-end-headers conn stream)
+    (ok (null env) "a plain CONNECT with that field is no WebSocket")))
 
 (deftest split-authority-empty-port
   ;; #83: port = *DIGIT, so "host:" is the default port, not a 500.
@@ -217,6 +231,64 @@
         (ok (equal "3" (cdr (assoc "content-length" headers :test #'string-equal))))
         (ok (equal '(1 2 3) (octets-of body)) "string Content-Length: the octets")))))
 
+(deftest h2-head-has-no-body
+  ;; #123: HEADERS with END_STREAM, no DATA; Content-Length as GET has it.
+  (%with-h2 (port)
+    (loop for (path length) in '(("/server" "5") ("/octet-list" "5") ("/string-length" "3")
+                                 ("/head-length" "10") ("/stream-length" "3") ("/ok" nil))
+          do (multiple-value-bind (status body code headers)
+                 (%fetch port path :method "HEAD")
+               (ok (eq :ok status) (format nil "HEAD ~A completes" path))
+               (ok (eql 200 code))
+               (ok (zerop (length body)) (format nil "HEAD ~A: no body ~S" path body))
+               (ok (equal length (cdr (assoc "content-length" headers
+                                             :test #'string-equal)))
+                   (format nil "HEAD ~A: Content-Length ~A" path length))))
+    (let ((length (with-open-file (in (http-server-protocol/tests/raw:contract-file)
+                                      :element-type '(unsigned-byte 8))
+                    (file-length in))))
+      (multiple-value-bind (status body code headers) (%fetch port "/file" :method "HEAD")
+        (ok (eq :ok status))
+        (ok (eql 200 code))
+        (ok (zerop (length body)))
+        (ok (equal (princ-to-string length)
+                   (cdr (assoc "content-length" headers :test #'string-equal))))))))
+
+(deftest h2-file-body
+  ;; #127: a missing file is a 500 before the head, not a reset 200.
+  (%with-h2 (port)
+    (multiple-value-bind (status body code) (%fetch port "/file")
+      (ok (eq :ok status))
+      (ok (eql 200 code))
+      (ok (search "MIT License" body) "the file's text"))
+    (dolist (method '("GET" "HEAD"))
+      (multiple-value-bind (status body code headers)
+          (%fetch port "/missing-file" :method method)
+        (ok (eq :ok status) (format nil "~A completes" method))
+        (ok (eql 500 code) (format nil "~A: 500" method))
+        (ok (equal "text/plain" (cdr (assoc "content-type" headers
+                                            :test #'string-equal))))
+        (when (string= method "GET")
+          (ok (equal "Internal Server Error" body)))))))
+
+(deftest h2-odd-replies-and-requests
+  ;; #116, the rows that exist without HTTP/1.1 framing.
+  (%with-h2 (port)
+    (dolist (path '("/status/304" "/status/308" "/status-empty/404"))
+      (multiple-value-bind (status body code headers) (%fetch port path)
+        (declare (ignore body))
+        (ok (eq :ok status) (format nil "~A completes" path))
+        (ok (eql code (parse-integer path :start (1+ (position #\/ path :from-end t)))))
+        (ok (null (assoc "content-type" headers :test #'string-equal)))))
+    (multiple-value-bind (status body code) (%fetch port "/path/%F4%90%80%80")
+      (declare (ignore body))
+      (ok (eq :ok status))
+      (ok (eql 200 code) "the escape reaches the app"))
+    (multiple-value-bind (status body code) (%fetch port "/method" :method "get")
+      (declare (ignore code))
+      (ok (eq :ok status))
+      (ok (not (search "method=:GET" body)) (format nil "get is not GET: ~S" body)))))
+
 (deftest h2-path-info-is-decoded
   ;; #114: as the async backend (#98): %XX decoded, + stays, the query raw,
   ;; a bad escape kept as sent.  The h2 client sends the path without its
@@ -357,6 +429,37 @@
         (ok (and (eq :ok status) (eql 200 code) (equal "partial done" body))
             "server still answers")))))
 
+(deftest h2-refused-streams-leave-the-table
+  ;; #62: a client that never ends its refused streams keeps nothing here.
+  (let* ((server (make-instance 'http2-server :max-request-body-bytes 2
+                                              :log (make-broadcast-stream)))
+         (connection (make-instance 'http2-connect-connection
+                                    :server server
+                                    :network-stream (make-broadcast-stream)
+                                    :app (lambda (env) (declare (ignore env))
+                                           (error "not called")))))
+    (loop for id from 1 by 2 repeat 5
+          for stream = (make-instance 'http2-connect-stream
+                                      :connection connection :stream-id id
+                                      :method "POST" :state 'open)
+          do (push stream (http2/core:get-streams connection))
+             (http2/core:apply-data-frame stream (%octets-of "abcd") 0 4))
+    (ok (null (http2/core:get-streams connection))))
+  (%with-h2 (port :max-request-body-bytes 1000)
+    ;; the refused frame may also be the last one
+    (loop repeat 3
+          for (status nil code)
+            = (multiple-value-list
+               (%fetch port "/echo" :method "POST" :content (%octets-of (make-string 1500 :initial-element #\a))))
+          do (ok (or (eql 413 code) (eq :error status))))
+    (ok (eql 200 (nth-value 2 (%fetch port "/ok"))) "the server still answers")))
+
+(deftest h2-query-reaches-the-app
+  ;; #118: http2's client dropped it.
+  (%with-h2 (port)
+    (ok (equal "path=/path/x query=q=1&r=%20"
+               (nth-value 1 (%fetch port "/path/x?q=1&r=%20"))))))
+
 (deftest h2-tunnel-data-has-no-request-body-limit
   (let* ((tunnel nil)
          (server (make-instance 'http2-server :max-request-body-bytes 2))
@@ -491,6 +594,18 @@ on its default signature algorithms).  NIL for any other curl."
                          (format nil "GET /ok on it: ~A ~A" status (or code body))))))
             (http-server-protocol:stop server)))
         (http-server-protocol/tests/raw:check-bound-address #'serve)))
+
+(deftest h2-foreground-start-blocks-until-stop
+  (http-server-protocol/tests/raw:check-foreground-start
+   (http-server-protocol:backend-make-server
+    (make-http2-server-backend)
+    :host "127.0.0.1" :port 0 :app #'http-server-protocol/tests/raw:contract-app
+    :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+    :log (make-broadcast-stream))
+   (lambda (port)
+     (multiple-value-bind (status body code) (%fetch port "/ok")
+       (declare (ignore body))
+       (and (eq :ok status) (eql 200 code))))))
 
 ;;; #93: STOP right after START must not leave OpenSSL in a bad state (a
 ;;; listener interrupted inside SSL_CTX_new); the next server still answers.

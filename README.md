@@ -65,6 +65,7 @@ The app contract (Clack) says what to send. When it fails:
 - Error after the head (a streaming body): the error is logged once and the connection is closed. A chunked body gets no last chunk, a `Content-Length` body stays short. The client sees a broken transfer, never a clean response.
 - An explicit status with an empty body (`(503 (:retry-after "1") ())`) is sent with an empty body.
 
+- A pathname body that does not open (missing file) is an error before the head: `500` (#127).
 - A chunk that is not a string or octet vector counts as an app error at that point (#18). A list body with an element that is neither fails before the head: `500`.
 
 Body shapes, the same on every backend (#107): a list body may mix strings (UTF-8) and octet vectors. On `HEAD`, an empty body keeps the app's `:content-length` (RFC 9110 9.3.2). `:content-length` may be an integer or a string of digits. No backend changes the app's response list (Woo's writer used to set `:content-length` in it). `check-body-shapes` in `tests/raw-client.lisp`; HTTP/2 has its own test.
@@ -76,6 +77,8 @@ Body shapes, the same on every backend (#107): a list body may mix strings (UTF-
 | HTTP/2 | 0.4.0 (#19) | `RST_STREAM` `INTERNAL_ERROR` on that stream; the connection stays up |
 
 HTTP/2 app errors go to the server's `:log` (below).
+
+`HEAD` gets the head only, whatever body the app gives (#123): with `:content-length`, or the length `response-body-length` (exported; NIL for a stream) finds in a list, an octet vector or a file. A response without a body (`(404 ())`) has no `Content-Type` the app did not set and is not chunked (#116). On Hunchentoot a streamed body shorter than its `:content-length` closes the connection. `%F4%90%80%80` (past U+10FFFF) in a path or query reaches the app; the method `get` is not `GET` and gets 501, or 400 from Woo.
 
 ## Server header
 
@@ -121,6 +124,8 @@ Worker cap. Hunchentoot runs one thread per connection. Over `max-thread-count` 
 
 Woo serves every connection from one libev loop: no per-connection threads, no cap. HTTP/2 runs one thread per connection with no cap.
 
+`start` with `:background nil` returns after `stop` from another thread, on every backend (#125). A backend whose own loop does not block calls `wait-until-stopped`.
+
 ## Repeated HTTP/2 request headers
 
 On a backend stream, `http2-stream-request-header-list` returns ordinary
@@ -128,6 +133,8 @@ request fields as an alist in arrival order. Two `x-tag` values appear as
 two pairs. Treat the pairs as read-only. Pseudo-headers are separate.
 For a single lookup, `http2-stream-request-headers` still returns a hash
 table containing the last value for each name.
+
+The `:protocol` pseudo-header (RFC 8441) is the env's `:protocol`, read with `env-connect-protocol`. A client field named `protocol` is an ordinary header (#126).
 
 ## Request body
 
@@ -206,8 +213,13 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-protocol` 0.12.0: new exports `response-body-length` (#123) and `wait-until-stopped` (#125).
+- `http-server-backend-hunchentoot` 0.8.0: `HEAD`, a missing file, `:background nil`, short bodies, replies without a body, odd escapes and method case as under "Response errors" (#123, #127, #125, #116). A list body goes out with its `Content-Length`, not chunked. `:ssl-cert` without `:ssl-key` (or the reverse), and a client CA without both, are start errors; they gave a plaintext server (#124). Windows, through usocket 0.9.0.6: a port in use is refused for a wildcard bind too (#105), a child process does not keep the port (#121), a restart under a redialling client answers (#115), `stop` ends idle keep-alive workers (#120).
+- `http-server-backend-woo` 0.8.0: `HEAD` gets the head only (#123); a missing file is a 500 with a body (#127); a list body has a `Content-Length`, a reply without a body is complete (#116).
+- `http-server-backend-http2` 0.11.0: `HEAD` (#123), a missing file (#127), `:background nil` (#125), `:protocol` (#126); a refused request leaves http2's stream table (#62). Needs http2 2.2.7, whose client sends the query (#118).
+- `http-server-backend-async` 0.2.1: log lines name `HTTP-SERVER-BACKEND-ASYNC` as the logger in every application (#122).
 - `http-server-protocol` 0.11.0 (breaking): one running flag, the `running-p` accessor; `server-running-p` and `mark-running` are gone (#88). `http-server-not-running` is gone: it was never signalled (#95). One `cause` slot on `http-server-error`, reader `http-server-error-cause`; `route-error-cause` and `request-body-cause` are gone, and reports come from the slots (#90). `router-app` answers through the exported generic `routing-error-response (condition env)` (#84).
-- `http-server-backend-hunchentoot` 0.7.0: no `Server` header naming the software (#111). A list body may hold octet vectors; HEAD keeps the app's `Content-Length`; a string `Content-Length` is accepted (#107). On Windows a port in use on the same address is a bind error, not a second listener; a wildcard bind over a specific one still succeeds there (#105, open).
+- `http-server-backend-hunchentoot` 0.7.0: no `Server` header naming the software (#111). A list body may hold octet vectors; HEAD keeps the app's `Content-Length`; a string `Content-Length` is accepted (#107). On Windows a port in use on the same address is a bind error, not a second listener; a wildcard bind over a specific one is refused from 0.8.0 on (#105).
 - `http-server-backend-woo` 0.7.0: list bodies with octet vectors, HEAD `Content-Length`; the app's header list is no longer changed in place (#107).
 - `http-server-backend-async` 0.2.0: HEAD keeps the app's `Content-Length` (#107); repeated `Content-Length` is refused by http-protocol 0.13.0, the local check is gone (#104). Logs through log-protocol 0.1.4 with the peer, method, target and trace in context; one `warn` line per refused request; a telemetry-protocol 0.5.0 span per request (#113).
 - `http-server-backend-http2` 0.10.0: a list body may hold octet vectors (#107). `:path-info` is percent-decoded as on the async backend (lenient, `+` stays; the query and `:request-uri` stay raw; encoding-protocol 0.22.0) (#114). Needs http-server-protocol 0.11.0 (`running-p`).

@@ -1,10 +1,11 @@
 (defsystem "http-server-protocol"
-  :version "0.11.0"
+  :version "0.12.0"
   :description "CLOS HTTP server protocol for cl-stack (Clack app contract, named routes)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "encoding-protocol" "0.3.0")
-               (:version "mime-protocol" "0.4.0"))
+               (:version "mime-protocol" "0.4.0")
+               (:version "concurrency-protocol" "0.1.0"))
   :properties
   (:cl-repo
    (:ci (:with ("http-server-backend-hunchentoot" "rove" "usocket")

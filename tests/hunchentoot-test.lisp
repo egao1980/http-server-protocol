@@ -132,6 +132,13 @@
 
 ;;; #75: port 0 lets the OS choose; SERVER-PORT is the bound port.
 
+(deftest foreground-start-blocks-until-stop
+  (check-foreground-start
+   (srv:backend-make-server srv:*http-server-backend* :host "127.0.0.1" :port 0
+                                                      :app #'contract-app
+                                                      :log (make-broadcast-stream))
+   #'answers-ok-p))
+
 (deftest port-0-reports-the-bound-port
   (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port 0)))
     (unwind-protect
@@ -168,11 +175,73 @@
 ;;; a specific one with SO_REUSEADDR, as every server there does.
 #+(or windows win32)
 (deftest wildcard-over-port-in-use-is-a-bind-error
-  ;; Windows lets 0.0.0.0:P bind over 127.0.0.1:P unless the first listener
-  ;; has SO_EXCLUSIVEADDRUSE, which usocket does not set (#105, still open).
-  (skip "wildcard over a specific bind needs SO_EXCLUSIVEADDRUSE in usocket (#105)"))
+  (let ((first (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                         :log (make-broadcast-stream))))
+    (unwind-protect
+         (let ((server (srv:backend-make-server srv:*http-server-backend*
+                                                :host "0.0.0.0"
+                                                :port (srv:server-port first)
+                                                :app #'contract-app
+                                                :log (make-broadcast-stream))))
+           (ok (signals (srv:start server) 'srv:http-server-bind-error))
+           (ng (srv:running-p server)))
+      (srv:stop first))))
 
 ;;; #26: listen backlog and worker cap.
+
+(defun %restart (server)
+  "STOP SERVER within 10 s, then a new server on its port."
+  (let ((stopper (stack-concurrency:make-thread (lambda () (srv:stop server))
+                                                :name "stop server")))
+    (loop repeat 500 while (stack-concurrency:thread-alive-p stopper)
+          do (sleep 0.02))
+    (ok (not (stack-concurrency:thread-alive-p stopper)) "STOP returns"))
+  (srv:serve #'contract-app :host "127.0.0.1" :port (srv:server-port server)
+                            :log (make-broadcast-stream)))
+
+(deftest child-process-does-not-keep-the-port
+  ;; #121: on Windows a child inherited the listener and the accepted sockets.
+  (let* ((server (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                           :log (make-broadcast-stream)))
+         (child (progn
+                  (ok (answers-ok-p (srv:server-port server)))
+                  (uiop:launch-program (if (uiop:os-windows-p)
+                                           '("ping" "-n" "20" "127.0.0.1")
+                                           '("sleep" "20"))))))
+    (unwind-protect
+         (progn
+           (setf server (%restart server))
+           (ok (uiop:process-alive-p child) "the child still runs")
+           (ok (answers-ok-p (srv:server-port server)) "the new server answers"))
+      (srv:stop server)
+      (uiop:terminate-process child)
+      (uiop:wait-process child))))
+
+(deftest restart-under-a-redialling-client
+  ;; #115: a page redials its server through every restart.
+  (let* ((server (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                           :log (make-broadcast-stream)))
+         (port (srv:server-port server))
+         (done nil)
+         (client (stack-concurrency:make-thread
+                  (lambda ()
+                    (loop until done
+                          do (ignore-errors
+                               (let ((socket (usocket:socket-connect "127.0.0.1" port
+                                                                     :timeout 1)))
+                                 (sleep 0.02)
+                                 (usocket:socket-close socket)))
+                             (sleep 0.005)))
+                  :name "redialling client")))
+    (unwind-protect
+         (loop repeat 5
+               do (sleep 0.1)
+                  (setf server (%restart server))
+                  (ok (answers-ok-p port) "the new server answers"))
+      (setf done t)
+      (srv:stop server)
+      (loop repeat 250 while (stack-concurrency:thread-alive-p client)
+            do (sleep 0.02)))))
 
 (deftest backlog-reaches-acceptor
   (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port)
@@ -300,3 +369,17 @@
 (deftest body-shapes
   (%with-streaming-server (port log)
     (check-body-shapes port)))
+
+(deftest head-has-no-body
+  (%with-streaming-server (port log)
+    (check-head-has-no-body port)))
+
+(deftest file-body
+  (%with-streaming-server (port log)
+    (check-file-body port)))
+
+(deftest odd-replies-and-requests
+  (%with-streaming-server (port log)
+    (check-short-body port)
+    (check-bodyless-status port)
+    (check-odd-requests port)))

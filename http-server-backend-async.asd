@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-async"
-  :version "0.2.0"
+  :version "0.2.1"
   :description "http-server-protocol backend: HTTP/1.1 on io-socket and event-backend-libuv"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -14,7 +14,7 @@
                "event-protocol"
                "event-backend-libuv"
                (:version "concurrency-protocol" "0.1.0")
-               (:version "log-protocol" "0.1.4")
+               (:version "log-protocol" "0.3.0")
                (:version "telemetry-protocol" "0.5.0"))
   :serial t
   :pathname "src/backend-async"

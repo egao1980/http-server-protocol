@@ -181,3 +181,21 @@ unknown charset REQUEST-BODY-UNKNOWN-CHARSET (415); both offer USE-VALUE
   (list (request-body-error-status condition)
         '(:content-type "text/plain; charset=utf-8")
         (list (princ-to-string condition))))
+
+;;; Response body (#123, #127), for backends.
+
+(defun response-body-length (body)
+  "The octets a Clack response BODY takes: a list of strings (UTF-8) and octet
+vectors, one string or octet vector, or the pathname of a file.  A chunk of
+another type is a TYPE-ERROR; a file that cannot be read is the FILE-ERROR of
+OPEN.  A backend calls it before the head: HEAD announces this length and
+sends no body, and a missing file is an app error while a 500 is possible."
+  (flet ((chunk-length (chunk)
+           (etypecase chunk
+             (string (length (encoding-protocol:encode-to-octets chunk :encoding :utf-8)))
+             ((vector (unsigned-byte 8)) (length chunk)))))
+    (etypecase body
+      (list (reduce #'+ body :key #'chunk-length))
+      (vector (chunk-length body))
+      (pathname (with-open-file (in body :element-type '(unsigned-byte 8))
+                  (file-length in))))))

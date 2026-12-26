@@ -142,14 +142,28 @@ HUNCHENTOOT-BACKEND)."
        (loop for i from start below (+ start n)
              always (digit-char-p (char string i) 16))))
 
+(defun %beyond-unicode-p (uri i)
+  "True when the escape at I starts a UTF-8 sequence past U+10FFFF, which
+Hunchentoot's decoder fails on (#116)."
+  (let ((lead (and (%hex-run-p uri (1+ i) 2)
+                   (parse-integer uri :start (1+ i) :end (+ i 3) :radix 16))))
+    (and lead (<= #xF4 lead #xF7)
+         (< (+ i 3) (length uri))
+         (char= (char uri (+ i 3)) #\%)
+         (%hex-run-p uri (+ i 4) 2)
+         (<= (if (= lead #xF4) #x90 #x80)
+             (parse-integer uri :start (+ i 4) :end (+ i 6) :radix 16)
+             #xBF))))
+
 (defun %escape-bad-percents (uri)
   "URI with every % that does not start an escape Hunchentoot can decode
 (%XX, %uXXXX) written as %25.  URI itself when there is none."
   (flet ((bad-at-p (i)
-           (not (or (%hex-run-p uri (1+ i) 2)
-                    (and (< (1+ i) (length uri))
-                         (char= (char uri (1+ i)) #\u)
-                         (%hex-run-p uri (+ i 2) 4))))))
+           (or (%beyond-unicode-p uri i)
+               (not (or (%hex-run-p uri (1+ i) 2)
+                        (and (< (1+ i) (length uri))
+                             (char= (char uri (1+ i)) #\u)
+                             (%hex-run-p uri (+ i 2) 4)))))))
     (if (loop for i from 0 below (length uri)
               never (and (char= (char uri i) #\%) (bad-at-p i)))
         uri
@@ -273,9 +287,15 @@ and a Content-Length body stays short: Hunchentoot 1.3.1.1 closes without
   "Unread Content-Length body octets read before closing the connection.")
 
 (defstruct (%exchange (:constructor %make-exchange (body length chunked)))
-  body length chunked (close nil))
+  body length chunked (close nil)
+  (unsent 0)) ; octets a streamed body still owes its Content-Length (#116)
 
 (defvar *%exchange* nil "The request being answered on this connection.")
+
+(defvar *%request-text* nil
+  "A string output stream that gets this connection's request heads, as
+HUNCHENTOOT:*HEADER-STREAM*: Hunchentoot itself hands on only the keyword it
+found for the method, whatever its case (#116).")
 
 (defun %known-rest (exchange)
   "Unread body octets: an integer, or NIL when unknown (chunked)."
@@ -326,10 +346,12 @@ rest over the drain limit."
     ((acceptor stack-acceptor-mixin) stream)
   (declare (ignore stream))
   (let ((exchange *%exchange*))
-    (setf *%exchange* nil)
+    (setf *%exchange* nil
+          hunchentoot:*header-stream* (or hunchentoot:*header-stream* *%request-text*))
     (if (or (null exchange) (not hunchentoot::*close-hunchentoot-stream*))
         (call-next-method)
         (let ((close (or (%exchange-close exchange)
+                         (/= 0 (%exchange-unsent exchange))
                          hunchentoot::*finish-processing-socket*
                          (not (%drain-p exchange))))
               (socket-stream (call-next-method)))
@@ -406,9 +428,12 @@ close frees what is left."
 
 (defmethod hunchentoot:process-connection :around
   ((acceptor stack-acceptor-mixin) socket)
-  (let ((*%exchange* nil)
-        (*%peer* nil)
-        (*%connection* (%make-connection socket)))
+  (let* ((*%exchange* nil)
+         (*%peer* nil)
+         (*%request-text* (unless hunchentoot:*header-stream* ; set: the user's own
+                            (make-string-output-stream)))
+         (hunchentoot:*header-stream* (or hunchentoot:*header-stream* *%request-text*))
+         (*%connection* (%make-connection socket)))
     (stack-concurrency:with-lock ((%connections-lock acceptor))
       (push *%connection* (%connections acceptor))
       ;; accepted just before STOP: no request will be served
@@ -450,15 +475,24 @@ unclear, or NIL."
                  (every #'digit-char-p length)))
        "bad or repeated Content-Length"))))
 
-(defun %refuse-framing (acceptor problem)
-  "400, Connection: close, without the app."
-  (hunchentoot:acceptor-log-message acceptor :warning "400: ~A" problem)
+(defun %other-case-method-p (request)
+  "True when the client's method is the one REQUEST names in another case: get
+is not GET (#116, RFC 9110 9.1).  Stops recording the head."
+  (when *%request-text*
+    (setf hunchentoot:*header-stream* nil)
+    (let ((head (get-output-stream-string *%request-text*))
+          (method (symbol-name (hunchentoot:request-method request))))
+      (not (eql 0 (search method head :end2 (min (length method) (length head))))))))
+
+(defun %refuse (acceptor status text problem)
+  "STATUS with TEXT, Connection: close, without the app."
+  (hunchentoot:acceptor-log-message acceptor :warning "~D: ~A" status problem)
   (setf *%exchange* (%make-exchange nil nil nil)
         (%exchange-close *%exchange*) t
-        (hunchentoot:return-code*) hunchentoot:+http-bad-request+
+        (hunchentoot:return-code*) status
         (hunchentoot:content-type*) "text/plain"
         (hunchentoot:header-out :connection) "close")
-  "Bad Request")
+  text)
 
 (defun %octet-raw-body (env)
   "Clack's :RAW-BODY is Hunchentoot's content stream: a flexi-stream of
@@ -479,7 +513,11 @@ else UTF-8."
     (setf (hunchentoot:header-out :server) nil)
     (when problem
       (return-from hunchentoot:acceptor-dispatch-request
-        (%refuse-framing acceptor problem))))
+        (%refuse acceptor hunchentoot:+http-bad-request+ "Bad Request" problem)))
+    (when (%other-case-method-p request)
+      (return-from hunchentoot:acceptor-dispatch-request
+        (%refuse acceptor hunchentoot:+http-not-implemented+ "Not Implemented"
+                 "unknown method"))))
   (let ((app (clack.handler.hunchentoot::acceptor-app acceptor))
         (env (%peer-env
               (clack.handler.hunchentoot::acceptor-handle-request acceptor request)))
@@ -544,7 +582,9 @@ digits (#107).  Anything else is an app error before the head."
                                    :expected-type '(integer 0))))))
 
 (defun %set-headers (status headers)
-  (setf (hunchentoot:return-code*) status)
+  (setf (hunchentoot:return-code*) status
+        ;; not Hunchentoot's default text/html: the app's or none (#116)
+        (hunchentoot:content-type*) nil)
   (loop for (k v) on headers by #'cddr
         do (cond
              ((eq k :set-cookie)
@@ -557,51 +597,63 @@ digits (#107).  Anything else is an app error before the head."
              (t (setf (hunchentoot:header-out k) v))))
   (%settle-head))
 
-(defun %streaming-writer (out)
-  (lambda (body &key (start 0) end close)
-    (when body
-      (write-sequence (%chunk-octets body start (or end (length body))) out))
-    (if close (finish-output out) (force-output out))))
+(defun %no-content-p (status)
+  (or (<= 100 status 199) (= status 204) (= status 304)))
+
+(defun %streaming-writer (status)
+  "Send the head; the writer counts what a Content-Length still asks for:
+RESET-CONNECTION-STREAM closes a connection whose body came up short (#116)."
+  (let* ((out (hunchentoot:send-headers))
+         (exchange *%exchange*)
+         (no-content (%no-content-p status))
+         (counted (and (hunchentoot:content-length*) (not no-content))))
+    (when counted
+      (setf (%exchange-unsent exchange) (hunchentoot:content-length*)))
+    (lambda (body &key (start 0) end close)
+      (when body
+        (let ((octets (%chunk-octets body start (or end (length body)))))
+          (when counted
+            (decf (%exchange-unsent exchange) (length octets)))
+          (unless no-content
+            (write-sequence octets out))))
+      (if close (finish-output out) (force-output out)))))
+
+(defun %send-chunks (status headers chunks)
+  "The whole body, octet vectors, with its Content-Length.  HEAD keeps the
+app's own: the head says what GET would send (#107, RFC 9110 9.3.2)."
+  (unless (or (%no-content-p status)
+              (and (eq (hunchentoot:request-method*) :head)
+                   (getf headers :content-length)))
+    (setf (hunchentoot:content-length*) (reduce #'+ chunks :key #'length)))
+  (let ((out (hunchentoot:send-headers)))
+    (unless (%no-content-p status)
+      (dolist (chunk chunks)
+        (write-sequence chunk out)))
+    (finish-output out)))
 
 (defun %normal-response (response)
   (destructuring-bind (status headers &optional (body nil body-p)) response
-    (when (and body-p (listp body))
-      ;; Fail before the head: the client gets a 500, not a cut body.
-      ;; Strings and octet vectors, as the brief says (#107).
-      (dolist (chunk body)
-        (unless (typep chunk '(or string (vector (unsigned-byte 8))))
-          (error 'type-error :datum chunk
-                             :expected-type '(or string (vector (unsigned-byte 8)))))))
-    (%set-headers status headers)
-    (unless body-p
-      (return-from %normal-response
-        (%streaming-writer (hunchentoot:send-headers))))
-    (etypecase body
-      (null
-       ;; No content (#81).  A status without a body sends its head here:
-       ;; DISPATCH-REQUEST's "" would be a body, which Hunchentoot warns
-       ;; about.  Other statuses keep that "" (Content-Length: 0), except a
-       ;; HEAD with the app's Content-Length: the head says what GET would
-       ;; send (#107, RFC 9110 9.3.2).
-       (when (or (<= 100 status 199) (= status 204) (= status 304)
-                 (and (eq (hunchentoot:request-method*) :head)
-                      (getf headers :content-length)))
-         (hunchentoot:send-headers)))
-      (pathname
-       (hunchentoot:handle-static-file body (getf headers :content-type)))
-      (list
-       (let ((out (hunchentoot:send-headers)))
-         (dolist (chunk body)
-           (write-sequence (%chunk-octets chunk 0 (length chunk)) out))))
-      ((vector (unsigned-byte 8))
-       (let ((out (hunchentoot:send-headers)))
-         (write-sequence body out)
-         (finish-output out))))))
+    ;; Fail before the head: the client gets a 500, not a cut body.
+    ;; Hunchentoot answers a missing file itself, with its 404 page (#127).
+    (let ((chunks (etypecase body
+                    (list (mapcar (lambda (chunk) (%chunk-octets chunk 0 (length chunk)))
+                                  body))
+                    ((vector (unsigned-byte 8)) (list body))
+                    (pathname (response-body-length body) nil))))
+      (%set-headers status headers)
+      (cond
+        ((not body-p) (%streaming-writer status))
+        ((pathnamep body)
+         (hunchentoot:handle-static-file body (getf headers :content-type)))
+        (t (%send-chunks status headers chunks))))))
 
 (defun %handle-response (response)
   "Send a Clack RESPONSE (list or streaming function) through Hunchentoot."
   (etypecase response
-    (list (%normal-response response))
+    (list ;; no body: complete, not the start of a stream (#116)
+     (%normal-response (if (cddr response)
+                           response
+                           (list (first response) (second response) nil))))
     (function (funcall response #'%normal-response)))
   (values))
 
@@ -640,8 +692,9 @@ digits (#107).  Anything else is an app error before the head."
 ;;; A port in use (#105).  Hunchentoot listens with SO_REUSEADDR.  On
 ;;; Windows that lets a second socket bind an address and port another one
 ;;; listens on: START returned a server and nothing was signalled.  There
-;;; the listener is made without it (Windows does not need it to bind again
-;;; after TIME_WAIT); a port in use fails the bind, an HTTP-SERVER-BIND-ERROR.
+;;; the listener is made without it, which usocket 0.9.0.5 turns into
+;;; SO_EXCLUSIVEADDRUSE: a port in use, the wildcard address over a specific
+;;; one included, fails the bind, an HTTP-SERVER-BIND-ERROR.
 
 #+(or windows win32)
 (defmethod hunchentoot:start-listening ((acceptor stack-acceptor-mixin))
@@ -661,6 +714,14 @@ digits (#107).  Anything else is an app error before the head."
                                   ssl-cert ssl-key backlog log)
   (unless app
     (error 'http-server-start-error :message "APP is required"))
+  ;; TLS (#124): both files or neither; never a plaintext listener when TLS
+  ;; or client certificates were asked for.
+  (unless (eq (null ssl-cert) (null ssl-key))
+    (error 'http-server-start-error
+           :message "Hunchentoot TLS needs both :ssl-cert and :ssl-key"))
+  (when (and (backend-ssl-client-ca backend) (not ssl-cert))
+    (error 'http-server-start-error
+           :message "Hunchentoot client certificates need :ssl-cert and :ssl-key"))
   (make-instance 'hunchentoot-server
                  :host host :port port :app app :log log :backlog backlog
                  :taskmaster-args
@@ -685,7 +746,6 @@ server_address: port 0 and a host name are resolved now."
   (reinitialize-instance server :port (hunchentoot:acceptor-port acceptor)))
 
 (defmethod start ((server hunchentoot-server) &key (background t))
-  (declare (ignore background))
   (when (running-p server)
     (return-from start server))
   (let* ((ssl (and (%ssl-cert server) (%ssl-key server)))
@@ -726,6 +786,8 @@ server_address: port 0 and a host name are resolved now."
         (error (e)
           (error 'http-server-bind-error
                  :message (format nil "hunchentoot start failed: ~a" e))))))
+  (unless background
+    (wait-until-stopped server))
   server)
 
 (defmethod stop ((server hunchentoot-server) &key soft)

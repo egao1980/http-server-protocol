@@ -86,9 +86,7 @@ HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
 
 (defun env-connect-protocol (env)
   "RFC 8441 :protocol from a Clack ENV plist."
-  (or (getf env :protocol)
-      (header-map-get (getf env :headers) "protocol")
-      (header-map-get (getf env :headers) ":protocol")))
+  (getf env :protocol))
 
 (defun extended-connect-request-p (env)
   "True for Extended CONNECT WebSocket (RFC 8441)."
@@ -139,12 +137,9 @@ backend (#98, #114)."
 
 (defmethod http2/core:add-header (connection (stream http2-connect-stream) name value)
   (cond
-    ((or (eq name :protocol)
-         (and (stringp name)
-              (or (string-equal name ":protocol")
-                  (string-equal name "protocol"))))
-     (setf (http2-stream-protocol stream) value)
-     (setf (gethash "protocol" (http2-stream-request-headers stream)) value))
+    ;; Only the pseudo-header: a field named protocol is the client's (#126).
+    ((or (eq name :protocol) (equal name ":protocol"))
+     (setf (http2-stream-protocol stream) value))
     ((keywordp name)
      (call-next-method))
     (t
@@ -231,7 +226,8 @@ notes each client's address (#41)."))
     (http2/core:write-window-update-frame (http2/core:get-connection stream) octets)))
 
 (defun %refuse-body (stream)
-  "413 and RST_STREAM NO_ERROR, once."
+  "413 and RST_STREAM NO_ERROR, once.  The stream leaves http2's table (#62):
+http2 drops the DATA still on its way."
   (unless (http2-stream-body-refused-p stream)
     (setf (http2-stream-body-refused-p stream) t)
     (let ((conn (http2/core:get-connection stream)))
@@ -241,7 +237,8 @@ notes each client's address (#41)."))
                                  '("Payload Too Large") nil (lambda ()))
             (http2/core:write-rst-stream-frame stream http2/core:+no-error+)
             (http2/core:flush-http2-data conn))
-        (error (e) (%log-app-error conn e nil))))))
+        (error (e) (%log-app-error conn e nil)))
+      (http2/core:close-http2-stream stream :reset))))
 
 (defun %apply-body-data (stream octets next)
   "Limit request bodies. After CONNECT dispatch, DATA belongs to the tunnel."
@@ -387,39 +384,48 @@ An app's Connection: close (#35) is dropped; the stream ends as usual.")
                            :end-stream end-stream :end-headers t))
 
 (defun %write-clack-body (stream body)
-  "Send BODY (list of strings and octet vectors, octet vector or pathname)
-and end the stream."
+  "Send BODY (list of strings and octet vectors, octet vector or binary input
+stream) and end the stream."
   (with-open-stream (out (http2/core:make-transport-output-stream stream nil nil))
     (etypecase body
       (null)
       (cons (dolist (chunk body) (write-sequence (%octets chunk 0 nil) out)))
       (vector (write-sequence body out))
-      (pathname
+      (stream
        (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8))))
-         (with-open-file (in body :element-type '(unsigned-byte 8))
-           (loop for len = (read-sequence buffer in)
-                 while (plusp len)
-                 do (write-sequence buffer out :end len))))))))
+         (loop for len = (read-sequence buffer body)
+               while (plusp len)
+               do (write-sequence buffer out :end len)))))))
 
 (defun %empty-body-p (body)
   (or (null body) (and (consp body) (every (lambda (s) (zerop (length s))) body))))
 
+(defun %head-request-p (stream)
+  (equal (http2/core:get-method stream) "HEAD"))
+
 (defun %send-full-response (stream status headers body connect-p head-sent)
-  "Head + whole BODY.  An empty body ends the stream on the HEADERS frame,
-with Content-Length: 0 where one is allowed."
+  "Head + whole BODY.  An empty body, and any body on HEAD (#123), ends the
+stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
   (%check-list-body body)
   (cond
     (connect-p
      (%send-status-headers stream status headers)
      (funcall head-sent))
-    ((%empty-body-p body)
+    ((or (%empty-body-p body) (%head-request-p stream))
      (%send-status-headers
       stream status
       (if (or (getf headers :content-length) (< status 200) (= status 204) (= status 304))
           headers
-          (list* :content-length 0 headers))
+          (list* :content-length (http-server-protocol:response-body-length body)
+                 headers))
       :end-stream t)
      (funcall head-sent))
+    ((pathnamep body)
+     ;; Opened before the head: a missing file is a 500 (#127).
+     (with-open-file (in body :element-type '(unsigned-byte 8))
+       (%send-status-headers stream status headers)
+       (funcall head-sent)
+       (%write-clack-body stream in)))
     (t
      (%send-status-headers stream status headers)
      (funcall head-sent)
@@ -438,18 +444,24 @@ with Content-Length: 0 where one is allowed."
 (defun %http-responder (stream head-sent)
   (lambda (response)
     (destructuring-bind (status headers &optional (body nil body-p)) response
-      (if body-p
-          (progn (%send-full-response stream status headers body nil head-sent)
-                 nil)
-          (progn
-            (%send-status-headers stream status headers)
-            (funcall head-sent)
-            (let ((out (http2/core:make-transport-output-stream stream nil nil)))
-              (lambda (chunk &key (start 0) end close &allow-other-keys)
-                (%check-chunk chunk)
-                (when chunk
-                  (write-sequence (%octets chunk start end) out))
-                (if close (close out) (force-output out)))))))))
+      (cond
+        (body-p
+         (%send-full-response stream status headers body nil head-sent)
+         nil)
+        ((%head-request-p stream)
+         (%send-status-headers stream status headers :end-stream t)
+         (funcall head-sent)
+         (lambda (chunk &key &allow-other-keys)
+           (%check-chunk chunk)))
+        (t
+         (%send-status-headers stream status headers)
+         (funcall head-sent)
+         (let ((out (http2/core:make-transport-output-stream stream nil nil)))
+           (lambda (chunk &key (start 0) end close &allow-other-keys)
+             (%check-chunk chunk)
+             (when chunk
+               (write-sequence (%octets chunk start end) out))
+             (if close (close out) (force-output out)))))))))
 
 (defun %log-app-error (connection condition late)
   "To the server's log; START binds http2's *LOG-STREAM* to it for the
@@ -505,7 +517,6 @@ connection threads."
                  :max-request-body-bytes (backend-max-request-body-bytes backend)))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))
-  (declare (ignore background))
   (unless (and (http2-server-ssl-cert server) (http2-server-ssl-key server))
     (error 'http-server-protocol:http-server-start-error
            :message "HTTP/2 server requires :ssl-cert and :ssl-key"))
@@ -513,7 +524,10 @@ connection threads."
   ;; its "starting" / "Connected" / "Disconnected" lines go to the
   ;; server's log, not stdout (#25).
   (let ((http2/server:*log-stream* (or (http2-server-log server) *error-output*)))
-    (%start-http2 server)))
+    (%start-http2 server))
+  (unless background
+    (http-server-protocol:wait-until-stopped server))
+  server)
 
 (defun %start-http2 (server)
   ;; CREATE-SERVER, not START: its second value is the listening socket.
