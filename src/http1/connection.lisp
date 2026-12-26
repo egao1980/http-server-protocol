@@ -4,7 +4,8 @@
 ;;; threads and timeouts are the backend's.
 
 (defstruct (link (:constructor make-link (server stream logger scheme remote-addr
-                                          remote-port extra connection-error)))
+                                                 remote-port extra connection-error
+                                                 read-timeout-p)))
   "One client connection."
   (server nil :read-only t)
   (stream nil :read-only t)
@@ -13,21 +14,25 @@
   (remote-addr nil :read-only t)
   (remote-port nil :read-only t)
   (extra nil :read-only t)
-  (connection-error nil :read-only t))
+  (connection-error nil :read-only t)
+  (read-timeout-p nil :read-only t))
 
 (defun serve-connection (server stream
                          &key logger (scheme "http") remote-addr remote-port extra
                            (connection-error 'stream-error)
+                           (read-timeout-p (constantly nil))
                            (stop-p (constantly nil)) (busy (constantly nil)))
   "Answer the HTTP/1.1 requests on STREAM (binary, both ways) with SERVER's app
 until the connection should end.  The caller closes STREAM.
 LOGGER: the logger name of the log lines.  SCHEME, REMOTE-ADDR, REMOTE-PORT and
 EXTRA (a plist) go into the env.  CONNECTION-ERROR: type specifier of what a
 lost or slow client signals from STREAM; such an error leaves this function.
+READ-TIMEOUT-P: true of the errors that are STREAM's read timeout; while the app
+reads the request body, REQUEST-BODY-TIMEOUT (408) takes its place.
 STOP-P is asked before each request.  BUSY is called with T once a request head
 is read and with NIL after its reply."
   (let ((link (make-link server stream logger scheme remote-addr remote-port extra
-                         connection-error)))
+                         connection-error read-timeout-p)))
     (loop while (and (not (funcall stop-p))
                      (%serve-request link busy)))))
 
@@ -67,6 +72,18 @@ the target and the trace and span ids."
         (srv:note-response-status status))
       keep-open)))
 
+(defun %app-body (link exchange body)
+  "BODY as the app reads it.  A read timeout is REQUEST-BODY-TIMEOUT and ends
+the connection (#132); a lost client is noted in EXCHANGE as a peer error."
+  (srv:make-request-body-stream
+   body
+   (lambda (e)
+     (cond ((funcall (link-read-timeout-p link) e)
+            (setf (exchange-close exchange) t)
+            (error 'srv:request-body-timeout :cause e))
+           ((typep e (link-connection-error link))
+            (setf (exchange-peer-error exchange) e))))))
+
 (defun %answer-request (link method target version headers)
   "→ true when the connection stays open, and the status sent (or NIL)."
   (let ((request-method (%method-keyword method))
@@ -91,7 +108,8 @@ the target and the trace and span ids."
                                                            condition :late late))
                                       (link-connection-error link)))
              (env (%make-env :method request-method :target target :version version
-                             :headers headers :body body :length length
+                             :headers headers :length length
+                             :body (%app-body link exchange body)
                              :scheme (link-scheme link)
                              :server-name (srv:server-host server)
                              :server-port (srv:server-port server)

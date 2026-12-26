@@ -182,6 +182,37 @@ unknown charset REQUEST-BODY-UNKNOWN-CHARSET (415); both offer USE-VALUE
         '(:content-type "text/plain; charset=utf-8")
         (list (princ-to-string condition))))
 
+;;; :RAW-BODY over a connection (#132), for backends.  A read error there is the
+;;; client's, not the app's; only the backend knows its stream's conditions.
+
+(defclass request-body-stream (trivial-gray-streams:fundamental-binary-input-stream)
+  ((source :initarg :source :reader %source)
+   (on-error :initarg :on-error :reader %on-error))
+  (:documentation "See MAKE-REQUEST-BODY-STREAM."))
+
+(defun make-request-body-stream (source on-error)
+  "A binary input stream for :RAW-BODY that reads SOURCE.  ON-ERROR is called
+with an error a read of SOURCE signals: it signals another one in its place
+(REQUEST-BODY-TIMEOUT) or returns, and the app sees the error as it is.
+Closing the stream leaves SOURCE open."
+  (make-instance 'request-body-stream :source source :on-error on-error))
+
+(defmethod stream-element-type ((stream request-body-stream))
+  '(unsigned-byte 8))
+
+(defmethod trivial-gray-streams:stream-read-byte ((stream request-body-stream))
+  (handler-bind ((error (%on-error stream)))
+    (read-byte (%source stream) nil :eof)))
+
+(defmethod trivial-gray-streams:stream-read-sequence
+    ((stream request-body-stream) sequence start end &key)
+  (handler-bind ((error (%on-error stream)))
+    (read-sequence sequence (%source stream)
+                   :start start :end (or end (length sequence)))))
+
+(defmethod trivial-gray-streams:stream-listen ((stream request-body-stream))
+  (listen (%source stream)))
+
 ;;; Response body (#123, #127), for backends.
 
 (defun response-body-length (body)

@@ -216,6 +216,9 @@ peer that went away is no app error: it ends the connection (#98)."
     ;; A bad request body the app read: its status (400), then close.
     (hp:http-request-error (e)
       (%fail exchange e (hp:request-error-status e)))
+    ;; The client stopped in the middle of it (#132).
+    (srv:request-body-timeout (e)
+      (%fail exchange e (srv:request-body-error-status e)))
     (error (e)
       (if (eq e (exchange-peer-error exchange))
           (progn (setf (exchange-close exchange) t)

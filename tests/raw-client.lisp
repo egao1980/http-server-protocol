@@ -8,7 +8,7 @@
            #:check-streaming-ok #:check-late-abort #:check-early-500
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
-           #:check-connection-close #:check-client-close #:check-bad-framing #:check-server-header
+           #:check-connection-close #:check-client-close #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
            #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption))
 
@@ -257,6 +257,10 @@ error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
          (list 200 (list :content-type "text/plain")
                (list (echo-summary body (getf env :content-type)
                                    (getf env :content-length))))))
+      ((string= path "/own-body-error")
+       (handler-case (progn (read-request-body env) '(200 () ("read")))
+         (http-server-protocol:request-body-error (c)
+           (http-server-protocol:request-body-error-response c))))
       ((string= path "/text")
        (let ((text (http-server-protocol:request-body-text env :max-bytes nil)))
          (list 200 (list :content-type "text/plain")
@@ -720,6 +724,33 @@ method is case-sensitive (RFC 9110 9.1), so get is not GET."
              "get: no software name"))
   (rove:ok (search "method=:GET" (raw-exchange port (get-request "/method" :close t)))
            "GET is :GET"))
+
+(defun %stalled-put (path chunked)
+  "The head of a PUT and three octets of its body; the rest never comes."
+  (format nil "PUT ~A HTTP/1.1~AHost: 127.0.0.1~A~A~A~A~Aabc"
+          path (%crlf) (%crlf)
+          (if chunked "Transfer-Encoding: chunked" "Content-Length: 10")
+          (%crlf) (%crlf) (if chunked (format nil "A~A" (%crlf)) "")))
+
+(defun check-body-timeout (port text-fn)
+  "#132: a client that stops inside a request body gets 408 (RFC 9110 15.5.9)
+and the connection closes; it is no app error.  The server on PORT has a
+read timeout well under 4 s.  TEXT-FN gives the new log text."
+  (funcall text-fn)
+  (dolist (path '("/echo" "/own-body-error"))
+    (dolist (chunked '(nil t))
+      (multiple-value-bind (text closed-p)
+          (raw-exchange port (%stalled-put path chunked) :timeout 4)
+        (rove:testing (format nil "~A, chunked ~A" path chunked)
+          (rove:ok (eql 0 (search "HTTP/1.1 408" text)) (format nil "408: ~S" text))
+          (rove:ok (= 1 (count-of "HTTP/1.1" text)) "one reply")
+          (rove:ok (member "connection: close" (%head-lines text) :test #'string=)
+                   "it says close")
+          (rove:ok closed-p "closed")
+          (when (string= path "/own-body-error")
+            (rove:ok (search "stopped sending" text) "the app's own answer"))))))
+  (let ((log (funcall text-fn)))
+    (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns

@@ -225,6 +225,12 @@ served here, then the connection ends."
         stream
         (invoke-restart 'http2/server:kill-client-connection))))
 
+(defun %socket-timeout-p (condition)
+  "True when CONDITION is this Lisp's read timeout; usocket knows them."
+  (handler-case (usocket:with-mapped-conditions () (error condition))
+    (usocket:timeout-error () t)
+    (error () nil)))
+
 (defun %serve-http1 (server stream)
   (let* ((peer (%stream-peer stream))
          (address (first peer))
@@ -237,6 +243,8 @@ served here, then the connection ends."
        server stream
        :logger +logger+
        :remote-addr address :remote-port port
+       :read-timeout-p
+       #'%socket-timeout-p
        :stop-p (lambda () (not (http-server-protocol:running-p server)))))))
 
 ;;; Request body (#41).  The stream class collects DATA frames (and credits

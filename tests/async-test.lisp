@@ -11,15 +11,16 @@
 (defvar *log* nil "The server's :log stream during a test.")
 
 (defmacro %with-async ((port &rest serve-args) &body body)
+  ;; SERVE-ARGS first: the leftmost of two equal keywords counts.
   `(let ((server nil))
      (setf *log* (make-string-output-stream))
      (unwind-protect
           (let ((,port (progn
                          (setf server (srv:serve #'contract-app
+                                                 ,@serve-args
                                                  :host "127.0.0.1" :port 0
                                                  :log *log*
-                                                 :backend (async:make-async-backend)
-                                                 ,@serve-args))
+                                                 :backend (async:make-async-backend)))
                          (srv:server-port server))))
             ,@body)
        (when server (srv:stop server)))))
@@ -141,6 +142,10 @@
     (check-short-body port)
     (check-bodyless-status port)
     (check-odd-requests port)))
+
+(deftest async-body-timeout-is-408
+  (%with-async (port :backend (async:make-async-backend :read-timeout 0.5))
+    (check-body-timeout port #'%logged)))
 
 (deftest async-foreground-start-blocks-until-stop
   (check-foreground-start
