@@ -662,6 +662,14 @@ digits (#107).  Anything else is an app error before the head."
                                   ssl-cert ssl-key backlog log)
   (unless app
     (error 'http-server-start-error :message "APP is required"))
+  ;; TLS (#124): both files or neither; never a plaintext listener when TLS
+  ;; or client certificates were asked for.
+  (unless (eq (null ssl-cert) (null ssl-key))
+    (error 'http-server-start-error
+           :message "Hunchentoot TLS needs both :ssl-cert and :ssl-key"))
+  (when (and (backend-ssl-client-ca backend) (not ssl-cert))
+    (error 'http-server-start-error
+           :message "Hunchentoot client certificates need :ssl-cert and :ssl-key"))
   (make-instance 'hunchentoot-server
                  :host host :port port :app app :log log :backlog backlog
                  :taskmaster-args

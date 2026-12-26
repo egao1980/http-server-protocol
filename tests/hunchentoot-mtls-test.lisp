@@ -186,3 +186,28 @@ UNTIL, or signals."
              #-windows
              (ok (search "hello" (%tls-get port)))))
       (srv:stop s))))
+
+(defun %nothing-listens-p (port)
+  (handler-case (progn (usocket:socket-close (usocket:socket-connect "127.0.0.1" port))
+                  nil)
+    (error () t)))
+
+(deftest half-tls-config-is-refused
+  ;; #124: never a plaintext server when TLS was asked for.
+  (loop for (label backend-args serve-args)
+          in `((":ssl-cert only" () (:ssl-cert ,(%cert "server.crt")))
+               (":ssl-key only" () (:ssl-key ,(%cert "server.key")))
+               (":ssl-client-ca only" (:ssl-client-ca ,(%cert "ca.crt")) ()))
+        for port = (free-port)
+        for server = nil
+        do (unwind-protect
+                (ok (signals (setf server
+                                   (apply #'srv:serve #'contract-app
+                                          :host "127.0.0.1" :port port
+                                          :backend (apply #'http-server-backend-hunchentoot:make-hunchentoot-backend
+                                                          backend-args)
+                                          serve-args))
+                             'srv:http-server-start-error)
+                    label)
+             (when server (srv:stop server)))
+           (ok (%nothing-listens-p port) (format nil "~A: nothing listens" label))))
