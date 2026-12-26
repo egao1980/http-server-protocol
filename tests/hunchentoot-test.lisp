@@ -189,6 +189,60 @@
 
 ;;; #26: listen backlog and worker cap.
 
+(defun %restart (server)
+  "STOP SERVER within 10 s, then a new server on its port."
+  (let ((stopper (stack-concurrency:make-thread (lambda () (srv:stop server))
+                                                :name "stop server")))
+    (loop repeat 500 while (stack-concurrency:thread-alive-p stopper)
+          do (sleep 0.02))
+    (ok (not (stack-concurrency:thread-alive-p stopper)) "STOP returns"))
+  (srv:serve #'contract-app :host "127.0.0.1" :port (srv:server-port server)
+                            :log (make-broadcast-stream)))
+
+(deftest child-process-does-not-keep-the-port
+  ;; #121: on Windows a child inherited the listener and the accepted sockets.
+  (let* ((server (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                           :log (make-broadcast-stream)))
+         (child (progn
+                  (ok (answers-ok-p (srv:server-port server)))
+                  (uiop:launch-program (if (uiop:os-windows-p)
+                                           '("ping" "-n" "20" "127.0.0.1")
+                                           '("sleep" "20"))))))
+    (unwind-protect
+         (progn
+           (setf server (%restart server))
+           (ok (uiop:process-alive-p child) "the child still runs")
+           (ok (answers-ok-p (srv:server-port server)) "the new server answers"))
+      (srv:stop server)
+      (uiop:terminate-process child)
+      (uiop:wait-process child))))
+
+(deftest restart-under-a-redialling-client
+  ;; #115: a page redials its server through every restart.
+  (let* ((server (srv:serve #'contract-app :host "127.0.0.1" :port 0
+                                           :log (make-broadcast-stream)))
+         (port (srv:server-port server))
+         (done nil)
+         (client (stack-concurrency:make-thread
+                  (lambda ()
+                    (loop until done
+                          do (ignore-errors
+                               (let ((socket (usocket:socket-connect "127.0.0.1" port
+                                                                     :timeout 1)))
+                                 (sleep 0.02)
+                                 (usocket:socket-close socket)))
+                             (sleep 0.005)))
+                  :name "redialling client")))
+    (unwind-protect
+         (loop repeat 5
+               do (sleep 0.1)
+                  (setf server (%restart server))
+                  (ok (answers-ok-p port) "the new server answers"))
+      (setf done t)
+      (srv:stop server)
+      (loop repeat 250 while (stack-concurrency:thread-alive-p client)
+            do (sleep 0.02)))))
+
 (deftest backlog-reaches-acceptor
   (let ((s (srv:serve #'contract-app :host "127.0.0.1" :port (free-port)
                       :backlog 256)))
