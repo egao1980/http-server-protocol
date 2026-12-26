@@ -99,6 +99,7 @@
            #:query-params
            #:bad-query-string
            #:bad-query-string-query
+           #:request-header
            ;; request body (#12)
            #:*max-request-body-bytes*
            #:request-body-octets

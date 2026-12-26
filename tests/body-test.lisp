@@ -146,6 +146,17 @@
     (ok (stringp (first (third response))))
     (ok (search "4" (first (third response))) "says the limit")))
 
+(deftest request-header-takes-any-case
+  (let ((table (make-hash-table :test 'equal)))
+    (setf (gethash "x-tag" table) "a")
+    (dolist (headers (list table '(("X-Tag" . "a") ("x-tag" . "b"))))
+      (let ((env (list :headers headers)))
+        (dolist (name '("x-tag" "X-Tag" :x-tag))
+          (ok (equal "a" (http-server-protocol:request-header env name))))
+        (ok (null (http-server-protocol:request-header env "x-other"))))))
+  (ok (null (http-server-protocol:request-header '(:request-method :get) "x-tag"))
+      "an env without headers"))
+
 ;;; #90: reports come from the slots; the message slot stays empty.
 
 (deftest body-condition-reports
