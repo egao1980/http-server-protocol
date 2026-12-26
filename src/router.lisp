@@ -623,13 +623,6 @@ query string. Signals ROUTE-NOT-DEFINED / URL-BUILD-ERROR, with USE-VALUE."
 
 ;;; Query string (#34)
 
-(defun %split-on (char string)
-  (loop with start = 0
-        for pos = (position char string :start start)
-        collect (subseq string start pos)
-        while pos
-        do (setf start (1+ pos))))
-
 (defun query-params (env-or-string)
   "Query string of a Clack ENV (its :QUERY-STRING), or a string, as an
 alist of (key . value) strings in wire order; repeated keys are kept.
@@ -642,7 +635,7 @@ returns a given alist."
                    (getf env-or-string :query-string))))
     (restart-case
         (handler-case
-            (loop for piece in (and query (%split-on #\& query))
+            (loop for piece in (and query (%split query #\&))
                   for eq = (position #\= piece)
                   unless (zerop (length piece))
                     collect (cons (encoding-protocol:percent-decode
@@ -661,6 +654,7 @@ returns a given alist."
 
 (defun %uri-path (uri)
   "Raw path of URI (origin- or absolute-form), or NIL."
+  ;; http-protocol's PARSE-REQUEST-TARGET made ROUTER-APP 15% slower (#86)
   (let* ((q (position #\? uri))
          (path (subseq uri 0 q)))
     ;; absolute-form "http://host/path"
