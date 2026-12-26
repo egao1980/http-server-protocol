@@ -171,6 +171,8 @@ and a host field for each of HOSTS."
 (deftest h2-path-forms
   ;; #108: :path is origin-form (or * on OPTIONS); anything else is malformed.
   (%with-h2c (port)
+    (ok (eql 0 (search "path=/path/" (nth-value 1 (%h2c-exchange port "/path/%F4%90%80%80"))))
+        "an escape past U+10FFFF reaches the app (#116)")
     (loop for (path answer) in '(("/path/a%20b?x=%20?y" "path=/path/a b query=x=%20?y")
                                  ("/path/a%zz" "path=/path/a%zz query=NIL")
                                  ("/path/a?" "path=/path/a query=")

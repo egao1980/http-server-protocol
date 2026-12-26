@@ -238,10 +238,8 @@ served here, then the connection ends."
         (invoke-restart 'http2/server:kill-client-connection))))
 
 (defun %socket-timeout-p (condition)
-  "True when CONDITION is this Lisp's read timeout; usocket knows them."
-  (handler-case (usocket:with-mapped-conditions () (error condition))
-    (usocket:timeout-error () t)
-    (error () nil)))
+  "True when CONDITION is a read timeout of the cleartext listener's stream."
+  (typep condition 'io-socket:io-timeout))
 
 (defun %serve-http1 (server stream)
   (let* ((peer (%stream-peer stream))
