@@ -20,22 +20,21 @@
   (ng (connect-method-p "POST")))
 
 (deftest extended-connect-request-p-from-env
-  (let ((headers (make-hash-table :test 'equal)))
-    (setf (gethash "protocol" headers) "websocket")
-    (ok (extended-connect-request-p
-         (list :request-method :connect :headers headers)))
-    (ok (extended-connect-request-p
-         (list :request-method "CONNECT" :protocol "websocket")))
-    (ng (extended-connect-request-p
-         (list :request-method :connect :protocol "connect-udp")))
-    (ng (extended-connect-request-p
-         (list :request-method :get :protocol "websocket")))))
+  (ok (extended-connect-request-p
+       (list :request-method :connect :protocol "websocket")))
+  (ok (extended-connect-request-p
+       (list :request-method "CONNECT" :protocol "websocket")))
+  (ng (extended-connect-request-p
+       (list :request-method :connect :protocol "connect-udp")))
+  (ng (extended-connect-request-p
+       (list :request-method :get :protocol "websocket"))))
 
-(deftest env-connect-protocol-reads-headers
+(deftest env-connect-protocol-is-the-pseudo-header
+  ;; #126: a header field named protocol is the client's, not the pseudo-header.
   (let ((headers (make-hash-table :test 'equal)))
     (setf (gethash "protocol" headers) "websocket")
-    (ok (equal "websocket"
-               (env-connect-protocol (list :headers headers))))
+    (ok (null (env-connect-protocol (list :headers headers))))
+    (ng (extended-connect-request-p (list :request-method :connect :headers headers)))
     (ok (equal "websocket"
                (env-connect-protocol (list :protocol "websocket"))))))
 
@@ -56,7 +55,7 @@
       (ok (equal "websocket" (http2-stream-protocol stream)))
       (add ":protocol" "websocket")
       (ok (equal "websocket" (http2-stream-protocol stream)))
-      (ok (equal "websocket" (gethash "protocol" headers)))
+      (ok (null (gethash "protocol" headers)) "no table entry for the pseudo-header")
       (ok (null (http2-stream-request-header-list stream)))
       (add "x-tag" "2")
       (add "x-id" "a")
@@ -65,6 +64,21 @@
       (let ((fields '(("x-tag" . "2") ("x-id" . "a") ("x-tag" . "1"))))
         (ok (equal fields (http2-stream-request-header-list stream)))
         (ok (equal fields (http2-stream-request-header-list stream)))))))
+
+(deftest protocol-field-is-an-ordinary-header
+  ;; #126: only :protocol is the RFC 8441 pseudo-header.
+  (let* ((env nil)
+         (conn (make-instance 'http2-connect-connection
+                              :network-stream (make-broadcast-stream)
+                              :app (lambda (e) (setf env e) (constantly nil))))
+         (stream (make-instance 'http2-connect-stream :connection conn
+                                                      :stream-id 1 :method "CONNECT")))
+    (http2/core:add-header conn stream "protocol" "websocket")
+    (ok (null (http2-stream-protocol stream)))
+    (ok (equal '(("protocol" . "websocket")) (http2-stream-request-header-list stream)))
+    (ok (equal "websocket" (gethash "protocol" (http2-stream-request-headers stream))))
+    (http2/core:process-end-headers conn stream)
+    (ok (null env) "a plain CONNECT with that field is no WebSocket")))
 
 (deftest split-authority-empty-port
   ;; #83: port = *DIGIT, so "host:" is the default port, not a 500.

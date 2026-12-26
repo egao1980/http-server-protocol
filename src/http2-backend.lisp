@@ -86,9 +86,7 @@ HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
 
 (defun env-connect-protocol (env)
   "RFC 8441 :protocol from a Clack ENV plist."
-  (or (getf env :protocol)
-      (header-map-get (getf env :headers) "protocol")
-      (header-map-get (getf env :headers) ":protocol")))
+  (getf env :protocol))
 
 (defun extended-connect-request-p (env)
   "True for Extended CONNECT WebSocket (RFC 8441)."
@@ -139,12 +137,9 @@ backend (#98, #114)."
 
 (defmethod http2/core:add-header (connection (stream http2-connect-stream) name value)
   (cond
-    ((or (eq name :protocol)
-         (and (stringp name)
-              (or (string-equal name ":protocol")
-                  (string-equal name "protocol"))))
-     (setf (http2-stream-protocol stream) value)
-     (setf (gethash "protocol" (http2-stream-request-headers stream)) value))
+    ;; Only the pseudo-header: a field named protocol is the client's (#126).
+    ((or (eq name :protocol) (equal name ":protocol"))
+     (setf (http2-stream-protocol stream) value))
     ((keywordp name)
      (call-next-method))
     (t
