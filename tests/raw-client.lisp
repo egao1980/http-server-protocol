@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -119,6 +119,70 @@ no limit)."
   "The file /file serves."
   (asdf:system-relative-pathname "http-server-protocol" "LICENSE"))
 
+(defun wait-for-text (text-fn needle)
+  "The text TEXT-FN has given (it hands out new text on each call) once NEEDLE
+is in it, or after 2 seconds."
+  (let ((text ""))
+    (loop repeat 100
+          do (setf text (concatenate 'string text (funcall text-fn)))
+          until (search needle text)
+          do (sleep 0.02))
+    text))
+
+(defun call-recording-spans (thunk)
+  "Call THUNK with a recording telemetry backend that every thread sees.  →
+a function that returns the recorded http.server.request spans."
+  (let ((old stack-telemetry:*telemetry-backend*)
+        (recorder (stack-telemetry:make-recording-telemetry-backend)))
+    (setf stack-telemetry:*telemetry-backend* recorder)
+    (unwind-protect
+         (funcall thunk
+                  (lambda ()
+                    (remove "http.server.request" (stack-telemetry:recorded-spans recorder)
+                            :key #'stack-telemetry:telemetry-span-name :test-not #'equal)))
+      (setf stack-telemetry:*telemetry-backend* old))))
+
+(defvar *seen-trace-id* nil "The trace id /span saw.  Global: set from a server thread.")
+
+(defun %attribute (span key)
+  (loop for (k v) on (stack-telemetry:telemetry-span-attributes span) by #'cddr
+        when (equal k key) return v))
+
+(defun check-request-log (get text-fn logger)
+  "#128: one span per request, its ids in the app and in the log line of an app
+error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
+  (call-recording-spans
+   (lambda (spans)
+     (flet ((span (path)
+              (loop repeat 100
+                    thereis (find-if (lambda (s)
+                                       (and (stack-telemetry:telemetry-span-ended-p s)
+                                            (equal path (%attribute s "url.path"))))
+                                     (funcall spans))
+                    do (sleep 0.02))))
+       (funcall get "/span")
+       (let ((span (span "/span")))
+         (rove:ok span "a span")
+         (rove:ok (equal "GET" (%attribute span "http.request.method")))
+         (rove:ok (eql 200 (%attribute span "http.response.status_code")))
+         (rove:ok (eq :ok (stack-telemetry:telemetry-span-status span)))
+         (rove:ok (equal *seen-trace-id* (stack-telemetry:telemetry-span-trace-id span))
+                  "the app runs inside it"))
+       (loop for (path status message) in '(("/early" 500 "app error")
+                                            ("/late" 200 "after the response head"))
+             do (funcall text-fn)
+                (ignore-errors (funcall get path))
+                (let* ((span (span path))
+                       (id (stack-telemetry:telemetry-span-trace-id span))
+                       (text (wait-for-text text-fn id)))
+                  (rove:ok (eql status (%attribute span "http.response.status_code")))
+                  (rove:ok (eq :error (stack-telemetry:telemetry-span-status span)) path)
+                  (rove:ok (= 1 (count-of "app error" text)) text)
+                  (dolist (part (list message id logger "method=GET"
+                                      (format nil "target=~A" path)
+                                      "peer-addr=127.0.0.1"))
+                    (rove:ok (search part text) (format nil "~A in ~A" part text)))))))))
+
 (defun contract-app (env)
   "Clack app exercising the contract, by path:
 /ok          head, two chunks, clean close
@@ -143,6 +207,10 @@ no limit)."
     (cond
       ((string= path "/empty-503")
        '(503 (:retry-after "1") ()))
+      ((string= path "/span")
+       (setf *seen-trace-id* (and (stack-telemetry:current-span)
+                                  (stack-telemetry:current-trace-id)))
+       '(200 (:content-type "text/plain") ("span")))
       ((string= path "/server")
        '(200 (:content-type "text/plain" :server "app/1") ("named")))
       ((string= path "/octet-list")

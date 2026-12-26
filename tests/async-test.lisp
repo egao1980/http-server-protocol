@@ -68,6 +68,11 @@
       (%with-async (port)
         (check-early-500 port path)))))
 
+(deftest async-request-span-and-log-lines
+  (%with-async (port)
+    (check-request-log (lambda (path) (raw-exchange port (get-request path :close t)))
+                       #'%logged "HTTP-SERVER-BACKEND-ASYNC")))
+
 (deftest async-refusals-are-logged
   ;; #113: a refused request leaves one line with its status and the peer.
   (dolist (case '(("GARBAGE" "status=400")

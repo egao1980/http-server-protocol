@@ -103,7 +103,7 @@
 (defun %refuse (server stream status reason)
   "STATUS with an empty body and Connection: close; the app is not called.
 Logs one line with STATUS and REASON.  → NIL (the connection closes)."
-  (%log server :warn "request refused" :status status :reason reason)
+  (http-server-protocol:log-refused-request server +logger+ status reason)
   (hp:write-response-head stream status '(("Content-Type" . "text/plain")
                                           ("Content-Length" . 0)
                                           ("Connection" . "close")))
@@ -129,20 +129,12 @@ stays open."
 (defun %answer (server conn stream method target version headers)
   "Answer one request inside a server span; its log lines carry the method,
 the target and the trace and span ids."
-  (stack-telemetry:with-span ("http.server.request"
-                              :kind :server
-                              :attributes (list "http.request.method" method
-                                                "url.path" target))
-    (stack-log:with-context (:method method :target target
-                             :trace-id (stack-telemetry:current-trace-id)
-                             :span-id (stack-telemetry:current-span-id))
-      (multiple-value-bind (keep-open status)
-          (%answer-request server conn stream method target version headers)
-        (when status
-          (stack-telemetry:set-span-attribute stack-telemetry:*telemetry-backend*
-                                              (stack-telemetry:current-span)
-                                              "http.response.status_code" status))
-        keep-open))))
+  (http-server-protocol:with-request-span (:method method :target target)
+    (multiple-value-bind (keep-open status)
+        (%answer-request server conn stream method target version headers)
+      (when status
+        (http-server-protocol:note-response-status status))
+      keep-open)))
 
 (defun %answer-request (server conn stream method target version headers)
   "→ true when the connection stays open, and the status sent (or NIL)."
@@ -161,8 +153,9 @@ the target and the trace and span ids."
                        (hp:make-content-length-input-stream stream (or length 0))))
              (exchange (make-exchange stream version method
                                       (%client-close-p version headers)
-                                      (lambda (message &rest fields)
-                                        (apply #'%log server :error message fields))))
+                                      (lambda (condition late)
+                                        (http-server-protocol:log-app-error server +logger+ condition
+                                                                            :late late))))
              (env (%make-env :method request-method :target target :version version
                              :headers headers :body body :length length
                              :scheme (if (%tls-context server) "https" "http")

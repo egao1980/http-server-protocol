@@ -429,6 +429,20 @@
         (ok (and (eq :ok status) (eql 200 code) (equal "partial done" body))
             "server still answers")))))
 
+(deftest h2-request-span-and-log-lines
+  (%with-h2 (port :max-request-body-bytes 2)
+    (flet ((logged () (get-output-stream-string *h2-log*)))
+      (http-server-protocol/tests/raw:check-request-log
+       (lambda (path) (%fetch port path)) #'logged "HTTP-SERVER-BACKEND-HTTP2")
+      (loop for (method content status) in '(("POST" "abc" "status=413")
+                                             ("BREW" nil "status=501"))
+            do (logged)
+               (%fetch port "/echo" :method method :content content)
+               (let ((text (http-server-protocol/tests/raw:wait-for-text #'logged status)))
+                 (ok (= 1 (http-server-protocol/tests/raw:count-of "request refused" text))
+                     text)
+                 (ok (search status text) text))))))
+
 (deftest h2-refused-streams-leave-the-table
   ;; #62: a client that never ends its refused streams keeps nothing here.
   (let* ((server (make-instance 'http2-server :max-request-body-bytes 2

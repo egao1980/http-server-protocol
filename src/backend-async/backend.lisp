@@ -32,10 +32,6 @@ TLS, as on the woo backend."))
    (changed :initform (cc:make-condition-variable :name "async-server")
             :reader %changed
             :documentation "Broadcast when a connection ends and when the loop ends.")
-   (log-lock :initform (cc:make-lock :name "async-server log") :reader %log-lock)
-   (log-backend :initform nil :accessor %log-backend
-                :documentation "A log-protocol stream backend on SERVE's :LOG, or NIL: the
-global STACK-LOG:*LOG-BACKEND*.")
    (stopping :initform nil :accessor %stopping)
    (listener :initform nil :accessor %listener)
    (event-backend :initform nil :accessor %event-backend)
@@ -90,21 +86,11 @@ response is done when its function returns."
                  :max-workers (%backend-max-workers backend)
                  :read-timeout (%backend-read-timeout backend)))
 
+(defparameter +logger+ "HTTP-SERVER-BACKEND-ASYNC" "The logger of this backend's lines (#122).")
+
 (defun %log (server level message &rest fields)
-  "One log-protocol line at LEVEL (:debug :info :warn :error) with MESSAGE and
-FIELDS (a plist) plus the server port, this package as the logger (#122).
-With SERVE's :LOG stream the line goes there; otherwise to the global
-log-protocol backend.  The connection's context (peer, method, target, trace)
-comes from STACK-LOG:WITH-CONTEXT."
-  (let ((fields (list* :server-port (server-port server) fields))
-        (backend (%log-backend server)))
-    (flet ((emit ()
-             (stack-log:log-record level "HTTP-SERVER-BACKEND-ASYNC" message fields)))
-      (if backend
-          (cc:with-lock ((%log-lock server))
-            (let ((stack-log:*log-backend* backend))
-              (emit)))
-          (emit)))))
+  "One log line of this backend (LOG-SERVER-EVENT)."
+  (apply #'http-server-protocol:log-server-event server level +logger+ message fields))
 
 (defun %ip-text (octets)
   "OCTETS (4 or 16, network order) as text (RFC 5952 for IPv6), or NIL."
@@ -181,8 +167,6 @@ comes from STACK-LOG:WITH-CONTEXT."
                            :port (io:socket-listener-port listener))
     (setf (%tls-context server) ctx
           (%listener server) listener
-          (%log-backend server) (and (server-log server)
-                                     (stack-log:make-stream-log-backend :stream (server-log server)))
           (%stopping server) nil
           (%connections server) '()
           (%permits server) (cc:make-semaphore :name "async-server workers"

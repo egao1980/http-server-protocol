@@ -230,15 +230,19 @@ notes each client's address (#41)."))
 http2 drops the DATA still on its way."
   (unless (http2-stream-body-refused-p stream)
     (setf (http2-stream-body-refused-p stream) t)
-    (let ((conn (http2/core:get-connection stream)))
-      (handler-case
-          (progn
-            (%send-full-response stream 413 '(:content-type "text/plain")
-                                 '("Payload Too Large") nil (lambda ()))
-            (http2/core:write-rst-stream-frame stream http2/core:+no-error+)
-            (http2/core:flush-http2-data conn))
-        (error (e) (%log-app-error conn e nil)))
-      (http2/core:close-http2-stream stream :reset))))
+    (%call-in-span
+     stream
+     (lambda ()
+       (let ((conn (http2/core:get-connection stream)))
+         (%log-refused stream 413 "request body over the limit")
+         (handler-case
+             (progn
+               (%send-full-response stream 413 '(:content-type "text/plain")
+                                    '("Payload Too Large") nil (lambda ()))
+               (http2/core:write-rst-stream-frame stream http2/core:+no-error+)
+               (http2/core:flush-http2-data conn))
+           (error (e) (%log-app-error conn e nil)))
+         (http2/core:close-http2-stream stream :reset))))))
 
 (defun %apply-body-data (stream octets next)
   "Limit request bodies. After CONNECT dispatch, DATA belongs to the tunnel."
@@ -380,6 +384,7 @@ An app's Connection: close (#35) is dropped; the stream ends as usual.")
                 collect (list name (princ-to-string value)))))
 
 (defun %send-status-headers (stream status headers &key end-stream)
+  (http-server-protocol:note-response-status status)
   (http2/core:send-headers stream (%header-list status headers)
                            :end-stream end-stream :end-headers t))
 
@@ -463,14 +468,25 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
                (write-sequence (%octets chunk start end) out))
              (if close (close out) (force-output out)))))))))
 
+(defparameter +logger+ "HTTP-SERVER-BACKEND-HTTP2" "The logger of this backend's lines.")
+
 (defun %log-app-error (connection condition late)
-  "To the server's log; START binds http2's *LOG-STREAM* to it for the
-connection threads."
-  (let ((server (http2-connect-server connection)))
-    (format (or (and server (http2-server-log server))
-                http2/server:*log-stream*)
-            "~&[http2] ~A~:[~; (after the response head; stream reset)~]~%"
-            condition late)))
+  (http-server-protocol:log-app-error (http2-connect-server connection) +logger+
+                                      condition :late late))
+
+(defun %call-in-span (stream thunk)
+  "THUNK inside the span of STREAM's request; a CONNECT tunnel: until the head."
+  (let ((peer (%peer stream)))
+    (http-server-protocol:with-request-span
+        (:method (%method-string (http2/core:get-method stream))
+         :target (or (http2/core:get-path stream) (http2/core:get-authority stream) "")
+         :peer-addr (first peer) :peer-port (second peer))
+      (funcall thunk))))
+
+(defun %log-refused (stream status reason)
+  (http-server-protocol:log-refused-request
+   (http2-connect-server (http2/core:get-connection stream))
+   +logger+ status reason))
 
 (defun %reset-stream (stream)
   "RST_STREAM INTERNAL_ERROR: the peer sees a failed stream, not an end."
@@ -479,26 +495,27 @@ connection threads."
     (http2/core:flush-http2-data conn)
     (http2/core:close-http2-stream stream :reset)))
 
-(defun %dispatch-clack (stream &key connect-p)
-  (when connect-p
-    (setf (http2-stream-connect-dispatched-p stream) t))
+(defun %answer-clack (stream connect-p)
   (let* ((conn (http2/core:get-connection stream))
          (app (http2-connect-app conn))
          (late nil)
          (head-sent (lambda () (setf late t))))
     (handler-case
-        (if (null (%method-keyword (http2/core:get-method stream)))
-            (%send-full-response stream 501 '(:content-type "text/plain")
-                                 '("Not Implemented") connect-p head-sent)
-            (let ((response (funcall app (%clack-env stream :connect-p connect-p))))
-              (etypecase response
-                (function
-                 (funcall response (if connect-p
-                                       (%connect-responder stream head-sent)
-                                       (%http-responder stream head-sent))))
-                (cons
-                 (destructuring-bind (status headers &optional body) response
-                   (%send-full-response stream status headers body connect-p head-sent))))))
+        (cond
+          ((null (%method-keyword (http2/core:get-method stream)))
+           (%log-refused stream 501 "unknown method")
+           (%send-full-response stream 501 '(:content-type "text/plain")
+                                '("Not Implemented") connect-p head-sent))
+          (t
+           (let ((response (funcall app (%clack-env stream :connect-p connect-p))))
+             (etypecase response
+               (function
+                (funcall response (if connect-p
+                                      (%connect-responder stream head-sent)
+                                      (%http-responder stream head-sent))))
+               (cons
+                (destructuring-bind (status headers &optional body) response
+                  (%send-full-response stream status headers body connect-p head-sent)))))))
       (error (e)
         (%log-app-error conn e late)
         (cond
@@ -506,6 +523,11 @@ connection threads."
           (connect-p (%send-status-headers stream 500 '() :end-stream t))
           (t (%send-full-response stream 500 '(:content-type "text/plain")
                                   '("Internal Server Error") nil (lambda ()))))))))
+
+(defun %dispatch-clack (stream &key connect-p)
+  (when connect-p
+    (setf (http2-stream-connect-dispatched-p stream) t))
+  (%call-in-span stream (lambda () (%answer-clack stream connect-p))))
 
 (defmethod http-server-protocol:backend-make-server
     ((backend http2-server-backend) &key host port app ssl-cert ssl-key backlog log)

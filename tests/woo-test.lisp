@@ -78,6 +78,10 @@
           (ok (= 1 (count-of "after the response head" (%logged)))
               "error logged once")))))
 
+  (deftest woo-request-span-and-log-lines
+    (%with-woo (port)
+      (check-request-log (lambda (path) (raw-exchange port (get-request path :close t)))
+                         #'%logged "HTTP-SERVER-BACKEND-WOO")))
   (deftest woo-early-failure-is-500
     ;; #25: /bad-list got Woo's own 500 with an empty body.
     (dolist (path '("/early" "/bad-list"))

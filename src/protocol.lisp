@@ -10,12 +10,12 @@
   (:documentation "Base class for http-server-protocol backends."))
 
 (defclass http-server ()
-  ((host :initarg :host :reader server-host)
-   (port :initarg :port :reader server-port)
+  ((host :initarg :host :initform nil :reader server-host)
+   (port :initarg :port :initform nil :reader server-port)
    (app :initarg :app :reader server-app)
    (log :initarg :log :initform nil :accessor server-log
-        :documentation "Stream for the server's log lines (app errors, backend
-connection lines). NIL: the backend's default, *ERROR-OUTPUT* where it starts.")
+        :documentation "Stream for the server's log lines (app errors, refused
+requests, backend connection lines). NIL: STACK-LOG:*LOG-BACKEND*.")
    (running :initform nil :accessor running-p
             :documentation "True between a successful START and STOP.  Backends
 set it with (SETF RUNNING-P); a backend with its own notion of running
@@ -25,7 +25,11 @@ specialises RUNNING-P.")
    (changed :initform (concurrency-protocol:make-condition-variable
                        :name "http-server running")
             :reader %changed
-            :documentation "Broadcast when RUNNING-P becomes false."))
+            :documentation "Broadcast when RUNNING-P becomes false.")
+   (log-lock :initform (concurrency-protocol:make-lock :name "http-server log")
+             :reader %log-lock)
+   (log-backend :initform nil :accessor %log-backend
+                :documentation "The log-protocol backend on SERVER-LOG, made on first use."))
   (:documentation "Backend listener wrapping a Clack app."))
 
 (defmethod (setf running-p) :around (value (server http-server))

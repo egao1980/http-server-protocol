@@ -202,11 +202,10 @@ streamed body and returns its writer; (status headers body) is sent whole."
   "After the head: log once and abort.  Before it: STATUS (500 is logged)."
   (let ((log (exchange-log exchange)))
     (cond ((exchange-head-sent exchange)
-           (funcall log "app error after the response head; connection aborted"
-                    :error (princ-to-string condition))
+           (funcall log condition t)
            (%abort exchange))
           ((= status 500)
-           (funcall log "app error" :error (princ-to-string condition))
+           (funcall log condition nil)
            (%send-list exchange +internal-error+))
           (t
            (setf (exchange-close exchange) t)
