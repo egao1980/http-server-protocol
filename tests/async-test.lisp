@@ -309,6 +309,13 @@
                        (error () ""))))
         "no plaintext answer")))
 
+(deftest async-body-timeout-over-tls-is-408
+  ;; #141
+  (%with-async (port :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+                     :backend (async:make-async-backend :read-timeout 0.5))
+    (check-body-timeout port #'%logged :tls t)
+    (check-silent-tls-clients port)))
+
 ;;; #99: mutual TLS, as the README section "Mutual TLS" and the hunchentoot
 ;;; suite (hunchentoot-mtls-test.lisp).
 

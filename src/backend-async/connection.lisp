@@ -89,7 +89,8 @@
          (raw (connection-raw conn))
          (stream (if ctx
                      (cl+ssl:with-global-context (ctx)
-                       (cl+ssl:make-ssl-server-stream raw))
+                       (io:wrap-tls-server
+                        raw :handshake-timeout (io:deadline-stream-read-timeout raw)))
                      raw)))
     (setf (connection-stream conn) stream)
     (when ctx
@@ -109,7 +110,7 @@
 
 (defun %peer-env (tls)
   "Env keys of TLS's client certificate (#42): DER or NIL, and verified."
-  (let ((ssl (cl-stack-ssl:ssl-stream-handle tls)))
+  (let ((ssl (cl-stack-ssl:ssl-stream-handle (io:tls-stream-ssl-stream tls))))
     (multiple-value-bind (der verified)
         (and ssl (cl-stack-ssl:ssl-peer-certificate ssl))
       (list :ssl-client-cert der
