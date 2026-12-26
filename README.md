@@ -239,6 +239,7 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 - `http-server-protocol` 0.13.0: `with-request-span`, `note-response-status`, `log-app-error`, `log-refused-request`, `log-server-event` (#128). Depends on log-protocol and telemetry-protocol. `:log` NIL means the global log-protocol backend.
 - `http-server-http1` 0.1.0: new system, the HTTP/1.1 connection code of the async backend (#97).
+- `http-server-backend-http2` 0.12.1: compiles without a warning (0.12.0: `+logger+` used before its definition).
 - `http-server-backend-http2` 0.12.0: cleartext listener (#97), request span and log lines, 413 and 501 included (#128), `:read-timeout` (#62).
 - `http-server-backend-hunchentoot` 0.9.0, `http-server-backend-woo` 0.9.0: request span, log-protocol lines (#128).
 - Hunchentoot, Woo, async: with a client CA, a client that resumes its TLS session is served; its handshake failed. The context comes from `cl-stack-ssl:make-tls-server-context` (3.5.9.30) (#112).
