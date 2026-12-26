@@ -640,8 +640,9 @@ digits (#107).  Anything else is an app error before the head."
 ;;; A port in use (#105).  Hunchentoot listens with SO_REUSEADDR.  On
 ;;; Windows that lets a second socket bind an address and port another one
 ;;; listens on: START returned a server and nothing was signalled.  There
-;;; the listener is made without it (Windows does not need it to bind again
-;;; after TIME_WAIT); a port in use fails the bind, an HTTP-SERVER-BIND-ERROR.
+;;; the listener is made without it, which usocket 0.9.0.5 turns into
+;;; SO_EXCLUSIVEADDRUSE: a port in use, the wildcard address over a specific
+;;; one included, fails the bind, an HTTP-SERVER-BIND-ERROR.
 
 #+(or windows win32)
 (defmethod hunchentoot:start-listening ((acceptor stack-acceptor-mixin))

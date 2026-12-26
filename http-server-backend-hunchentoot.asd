@@ -13,7 +13,7 @@
                (:version "hunchentoot" "1.3.1")
                "chunga"
                "flexi-streams"
-               "usocket"
+               (:version "usocket" "0.9.0.5")
                (:version "concurrency-protocol" "0.1.0"))
   :serial t
   :pathname "src/backend-hunchentoot"
