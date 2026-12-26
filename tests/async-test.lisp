@@ -146,6 +146,14 @@
                                                        :log (make-broadcast-stream))
    #'answers-ok-p))
 
+(deftest async-stop-during-loop-exit
+  ;; Exercise the handoff between the stopping thread and the loop owner.
+  (dotimes (i 30)
+    (let ((server (srv:serve #'contract-app :backend (async:make-async-backend)
+                                            :host "127.0.0.1" :port 0
+                                            :log (make-broadcast-stream))))
+      (ok (eq server (srv:stop server))))))
+
 (deftest async-port-0-reports-the-bound-port
   (%with-async (port)
     (ok (plusp port) "SERVER-PORT is the bound port")
