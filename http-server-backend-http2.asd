@@ -18,7 +18,8 @@
   :pathname "src"
   :components ((:file "http2-package")
                (:file "cleartext-stream")
-               (:file "http2-backend"))
+               (:file "http2-backend")
+               (:file "http2-read-timeout"))
   :in-order-to ((test-op (test-op "http-server-backend-http2/tests"))))
 
 (defsystem "http-server-backend-http2/tests"

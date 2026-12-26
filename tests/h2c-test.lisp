@@ -145,6 +145,62 @@ come within TIMEOUT seconds."
     (http-server-protocol/tests/raw:check-head-has-no-body port)
     (http-server-protocol/tests/raw:check-odd-requests port)))
 
+(defun %h2c-raw (port function)
+  "Call FUNCTION with the stream of an h2c connection after its preface."
+  (let ((socket (usocket:socket-connect "127.0.0.1" port
+                                        :element-type '(unsigned-byte 8) :timeout 5)))
+    (unwind-protect
+         (let ((stream (usocket:socket-stream socket)))
+           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code +h2c-preface+)
+                           stream)
+           (write-sequence (%h2-frame 4 0 0 #()) stream)
+           (funcall function stream))
+      (usocket:socket-close socket))))
+
+(deftest h2-read-timeout
+  ;; #62: a client that stops in the middle of a request body.
+  (let ((server (http-server-protocol:serve
+                 #'http-server-protocol/tests/raw:contract-app
+                 :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                 :backend (make-http2-server-backend :read-timeout 0.4)))
+        (post (concatenate '(vector (unsigned-byte 8)) (vector #x83 #x86)
+                           (%hpack-literal 4 "/echo") (%hpack-literal 1 "localhost"))))
+    (flet ((frame (stream &rest args)
+             (write-sequence (apply #'%h2-frame args) stream)
+             (force-output stream))
+           (next (stream type)
+             (handler-case (loop for frame = (%read-h2-frame stream)
+                                 while frame
+                                 when (= type (first frame)) return frame)
+               (stream-error () nil))))
+      (unwind-protect
+           (let ((port (http-server-protocol:server-port server)))
+             (testing "nothing more at all: the connection ends"
+               (%h2c-raw port (lambda (stream)
+                                (frame stream 1 #x04 1 post)
+                                (frame stream 0 0 1 #(1 2 3))
+                                (ok (null (next stream 1)) "no reply, end of input"))))
+             (testing "another stream goes on: only the stalled one is reset"
+               (%h2c-raw port (lambda (stream)
+                                (frame stream 1 #x04 1 post)
+                                (frame stream 1 #x04 3 post)
+                                (loop repeat 6
+                                      do (sleep 0.15) (frame stream 0 0 3 #(1)))
+                                (let ((reset (next stream 3)))
+                                  (ok (eql 1 (third reset)) "RST_STREAM on stream 1")
+                                  (ok (equalp #(0 0 0 8) (fourth reset)) "CANCEL"))
+                                (frame stream 0 1 3 #(1))
+                                (ok (eql 3 (third (next stream 1))) "stream 3 is answered"))))
+             (testing "HTTP/1.1 on the same port"
+               (multiple-value-bind (text closed)
+                   (http-server-protocol/tests/raw:raw-exchange
+                    port (http-server-protocol/tests/raw:get-request "/ok") :timeout 3)
+                 (ok (search "200" text))
+                 (ok closed "an idle connection ends")))
+             (ok (null (http-server-backend-http2::%waiting-connections server))
+                 "nothing is kept"))
+        (http-server-protocol:stop server)))))
+
 (deftest h2c-stop-ends-idle-connections
   (let ((server (http-server-protocol:serve
                  #'http-server-protocol/tests/raw:contract-app

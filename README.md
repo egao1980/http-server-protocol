@@ -7,7 +7,7 @@ CLOS HTTP **server** lifecycle for [cl-stack](https://github.com/egao1980/cl-sta
 | `http-server-protocol` | `serve` / `start` / `stop` / `with-server`; named routes (`make-router`, `add-route`, `mount`, `url-for`, `router-app`) |
 | `http-server-backend-hunchentoot` | **Default** — Windows + Unix |
 | `http-server-backend-woo` | Unix / libev (call `use-woo-backend`) |
-| `http-server-backend-http2` | HTTP/2 + TLS via zellerin `http2` (this repo; requires `:ssl-cert` / `:ssl-key`). **0.2.0** advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL` and dispatches RFC 8441 Extended CONNECT on `END_HEADERS` (stream stays open after 200). |
+| `http-server-backend-http2` | HTTP/2 + TLS via zellerin `http2` (this repo), or cleartext without `:ssl-cert` / `:ssl-key`. **0.2.0** advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL` and dispatches RFC 8441 Extended CONNECT on `END_HEADERS` (stream stays open after 200). |
 | `http-server-http1` | HTTP/1.1 connections over any binary stream, for backends (async, cleartext HTTP/2) |
 | `http-server-backend-async` | First-party HTTP/1.1 (+ TLS) on io-socket, event-backend-libuv and the http-protocol codec: `(serve app :backend (make-async-backend))` (0.1.1, #49) |
 
@@ -135,6 +135,10 @@ Each request runs in a telemetry-protocol server span `http.server.request` with
 | `(log-refused-request server logger status reason)` | answered without the app |
 | `(log-server-event server level logger message &rest fields)` | any other line |
 
+### Read timeout (#62)
+
+`(make-http2-server-backend :read-timeout 20)` (the default; NIL: none): seconds a client may send nothing in the middle of a request body. Its stream gets `RST_STREAM CANCEL`; when the whole connection is silent it is closed. For HTTP/1.1 on a cleartext listener it is the idle time of the connection. One `warn` line each on HTTP/2. The same key on `make-async-backend`.
+
 `start` with `:background nil` returns after `stop` from another thread, on every backend (#125). A backend whose own loop does not block calls `wait-until-stopped`.
 
 ## Repeated HTTP/2 request headers
@@ -235,8 +239,9 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 - `http-server-protocol` 0.13.0: `with-request-span`, `note-response-status`, `log-app-error`, `log-refused-request`, `log-server-event` (#128). Depends on log-protocol and telemetry-protocol. `:log` NIL means the global log-protocol backend.
 - `http-server-http1` 0.1.0: new system, the HTTP/1.1 connection code of the async backend (#97).
-- `http-server-backend-http2` 0.12.0: cleartext listener (#97), request span and log lines, 413 and 501 included (#128).
+- `http-server-backend-http2` 0.12.0: cleartext listener (#97), request span and log lines, 413 and 501 included (#128), `:read-timeout` (#62).
 - `http-server-backend-hunchentoot` 0.9.0, `http-server-backend-woo` 0.9.0: request span, log-protocol lines (#128).
+- Hunchentoot, Woo, async: with a client CA, a client that resumes its TLS session is served; its handshake failed. The context comes from `cl-stack-ssl:make-tls-server-context` (3.5.9.30) (#112).
 - `http-server-backend-async` 0.3.0: on `http-server-http1` and the shared span and log forms (#128, #97).
 - `http-server-protocol` 0.12.0: new exports `response-body-length` (#123) and `wait-until-stopped` (#125).
 - `http-server-backend-hunchentoot` 0.8.0: `HEAD`, a missing file, `:background nil`, short bodies, replies without a body, odd escapes and method case as under "Response errors" (#123, #127, #125, #116). A list body goes out with its `Content-Length`, not chunked. `:ssl-cert` without `:ssl-key` (or the reverse), and a client CA without both, are start errors; they gave a plaintext server (#124). Windows, through usocket 0.9.0.6: a port in use is refused for a wildcard bind too (#105), a child process does not keep the port (#121), a restart under a redialling client answers (#115), `stop` ends idle keep-alive workers (#120).

@@ -11,12 +11,15 @@
    (ssl-client-verify :initarg :ssl-client-verify :initform nil
                       :reader backend-ssl-client-verify)
    (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
-                           :reader backend-max-request-body-bytes))
+                           :reader backend-max-request-body-bytes)
+   (read-timeout :initarg :read-timeout :initform nil :reader backend-read-timeout))
   (:documentation "SSL-CLIENT-CA: PEM file of the CAs a TLS client certificate must
 come from.  SSL-CLIENT-VERIFY: :REQUIRED (the default with a CA; a handshake
 without one fails) or :OPTIONAL (asked for and verified when sent).
 MAX-REQUEST-BODY-BYTES: request body octets a stream may send; past it the
-stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit."))
+stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit.
+READ-TIMEOUT: seconds a client may stay silent in the middle of a request body
+(#62).  NIL: no limit."))
 
 (defclass http2-server (http-server-protocol:http-server)
   ((ssl-cert :initarg :ssl-cert :initform nil :accessor http2-server-ssl-cert)
@@ -25,6 +28,13 @@ stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit.")
    (ssl-client-verify :initarg :ssl-client-verify :initform nil :reader %ssl-client-verify)
    (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
                            :reader %max-request-body-bytes)
+   (read-timeout :initarg :read-timeout :initform nil :reader %read-timeout)
+   (waiting :initform '() :accessor %waiting-connections
+            :documentation "Connections with a request body still to come.")
+   (waiting-lock :initform (stack-concurrency:make-lock :name "http2 waiting")
+                 :reader %waiting-lock)
+   (watcher-stop :initform nil :accessor %watcher-stop
+                 :documentation "Semaphore that ends the watcher thread.")
    (handler :initform nil :accessor http2-server-handler)
    (backlog :initarg :backlog :initform nil :reader %backlog)
    (log :initarg :log :initform nil :accessor http2-server-log
@@ -47,19 +57,24 @@ repeats. Pseudo-headers are handled separately. Treat the pairs as read-only."
 (defun make-http2-server-backend (&key ssl-client-ca
                                     (ssl-client-verify (and ssl-client-ca :required))
                                     (max-request-body-bytes
-                                     http-server-protocol:*max-request-body-bytes*))
+                                     http-server-protocol:*max-request-body-bytes*)
+                                    (read-timeout 20))
   "SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS (see HTTP2-SERVER-BACKEND).
 MAX-REQUEST-BODY-BYTES: body limit per stream (default
-HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none."
+HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none.
+READ-TIMEOUT: seconds without data in the middle of a request body, NIL for no
+limit."
   (check-type ssl-client-verify (member nil :optional :required))
   (check-type max-request-body-bytes (or null (integer 0)))
+  (check-type read-timeout (or null (real (0))))
   (when (and ssl-client-verify (null ssl-client-ca))
     (error 'http-server-protocol:http-server-start-error
            :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
   (make-instance 'http2-server-backend
                  :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
                  :ssl-client-verify ssl-client-verify
-                 :max-request-body-bytes max-request-body-bytes))
+                 :max-request-body-bytes max-request-body-bytes
+                 :read-timeout read-timeout))
 
 (defun use-http2-server-backend ()
   (setf http-server-protocol:*http-server-backend* (make-http2-server-backend)))
@@ -120,7 +135,12 @@ backend (#98, #114)."
 
 (defclass http2-connect-connection (http2/server:vanilla-server-connection)
   ((app :initarg :app :accessor http2-connect-app)
-   (server :initarg :server :initform nil :accessor http2-connect-server))
+   (server :initarg :server :initform nil :accessor http2-connect-server)
+   (waiting :initform '() :accessor %waiting-streams
+            :documentation "Streams whose request body has not ended.")
+   (busy :initform nil :accessor %busy :documentation "The app runs.")
+   (reading-since :initform 0 :accessor %reading-since
+                  :documentation "When the app last returned."))
   (:documentation "H2 server connection that advertises ENABLE_CONNECT_PROTOCOL."))
 
 (defclass http2-connect-stream (http2/core:server-stream
@@ -130,6 +150,8 @@ backend (#98, #114)."
   ((protocol :initform nil :accessor http2-stream-protocol)
    (connect-dispatched-p :initform nil :accessor http2-stream-connect-dispatched-p)
    (body-octets :initform 0 :accessor http2-stream-body-octets)
+   (body-at :initform 0 :accessor %body-at
+            :documentation "When the client last sent a part of this request.")
    (body-refused-p :initform nil :accessor http2-stream-body-refused-p)))
 
 (defmethod http2/core:get-settings append ((connection http2-connect-connection))
@@ -154,9 +176,11 @@ backend (#98, #114)."
      (%dispatch-clack stream :connect-p t))
     ;; A declared length past the limit: refuse before any DATA.
     ((%over-limit-p stream (%declared-length stream))
-     (%refuse-body stream))))
+     (%refuse-body stream))
+    (t (%await-body stream))))
 
 (defmethod http2/core:peer-ends-http-stream ((stream http2-connect-stream))
+  (%body-ended stream)
   (cond
     ((http2-stream-body-refused-p stream)
      (http2/core:close-http2-stream stream :refused))
@@ -200,8 +224,12 @@ served here, then the connection ends."
         (invoke-restart 'http2/server:kill-client-connection))))
 
 (defun %serve-http1 (server stream)
-  (destructuring-bind (&optional address port &rest certificate) (%stream-peer stream)
-    (declare (ignore certificate))
+  (let* ((peer (%stream-peer stream))
+         (address (first peer))
+         (port (second peer)))
+    (when (%read-timeout server)
+      (setf (usocket:socket-option (%socket stream) :receive-timeout)
+            (%read-timeout server)))
     (stack-log:with-context (:peer-addr address :peer-port port)
       (http-server-http1:serve-connection
        server stream
@@ -279,6 +307,8 @@ http2 drops the DATA still on its way."
 
 (defun %apply-body-data (stream octets next)
   "Limit request bodies. After CONNECT dispatch, DATA belongs to the tunnel."
+  (setf (%body-at stream) (%now))
+  (%reset-stalled (http2/core:get-connection stream))
   (cond
     ((http2-stream-body-refused-p stream)
      (%credit-connection stream octets))
@@ -320,20 +350,19 @@ http2 drops the DATA still on its way."
     (when (first peer)
       (stack-concurrency:with-lock (*peers-guard*)
         (setf (gethash tls-stream (%peers))
-              (list (usocket:host-to-hostname (first peer)) (second peer)))))))
+              (list (usocket:host-to-hostname (first peer)) (second peer) :socket socket))))))
 
 (defun %stream-peer (net)
-  "(address port :cert DER :verified FLAG) of the client behind the network
-stream NET, or NIL.  The TLS client certificate (#42) is read once."
+  "(address port :socket SOCKET :cert DER :verified FLAG) of the client behind the
+network stream NET, or NIL.  The TLS client certificate (#42) is read once."
   (stack-concurrency:with-lock (*peers-guard*)
     (let ((entry (gethash net (%peers))))
-      (when (and entry (null (cddr entry)))
+      (when (and entry (eq :unread (getf (cddr entry) :cert :unread)))
         (multiple-value-bind (der verified)
             (ignore-errors
               (cl-stack-ssl:ssl-peer-certificate
                (cl-stack-ssl:ssl-stream-handle net)))
-          (setf entry (list (first entry) (second entry)
-                            :cert der :verified (and der verified t))
+          (setf entry (append entry (list :cert der :verified (and der verified t)))
                 (gethash net (%peers)) entry)))
       entry)))
 
@@ -564,7 +593,12 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
 (defun %dispatch-clack (stream &key connect-p)
   (when connect-p
     (setf (http2-stream-connect-dispatched-p stream) t))
-  (%call-in-span stream (lambda () (%answer-clack stream connect-p))))
+  (let ((connection (http2/core:get-connection stream)))
+    (setf (%busy connection) t)
+    (unwind-protect
+         (%call-in-span stream (lambda () (%answer-clack stream connect-p)))
+      (setf (%reading-since connection) (%now)
+            (%busy connection) nil))))
 
 (defmethod http-server-protocol:backend-make-server
     ((backend http2-server-backend) &key host port app ssl-cert ssl-key backlog log)
@@ -573,6 +607,8 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
                  :ssl-cert ssl-cert :ssl-key ssl-key
                  :ssl-client-ca (backend-ssl-client-ca backend)
                  :ssl-client-verify (backend-ssl-client-verify backend)
+                 :read-timeout
+                 (backend-read-timeout backend)
                  :max-request-body-bytes (backend-max-request-body-bytes backend)))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))
@@ -590,6 +626,7 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
   ;; server's log, not stdout (#25).
   (let ((http2/server:*log-stream* (or (http2-server-log server) *error-output*)))
     (%start-http2 server))
+  (%start-watcher server)
   (unless background
     (http-server-protocol:wait-until-stopped server))
   server)
@@ -631,6 +668,7 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
 
 (defmethod http-server-protocol:stop ((server http2-server) &key soft)
   (declare (ignore soft))
+  (%stop-watcher server)
   (let ((handler (http2-server-handler server)))
     (when handler
       (ignore-errors (http2/server:stop handler))))
