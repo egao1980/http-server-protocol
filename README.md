@@ -141,7 +141,7 @@ Each request runs in a telemetry-protocol server span `http.server.request` with
 
 `(make-http2-server-backend :read-timeout 20)` (the default; NIL: none): seconds a client may send nothing in the middle of a request body. Its stream gets `RST_STREAM CANCEL`; when the whole connection is silent it is closed. For HTTP/1.1 on a cleartext listener it is the idle time of the connection. One `warn` line each on HTTP/2. The same key on `make-async-backend` and `make-hunchentoot-backend` (20 by default).
 
-A body that stops arriving signals `request-body-timeout` where the app reads it. An app that does not handle it gets `408 Request Timeout` and `Connection: close` from the server (#132). Known gaps, over TLS: async closes without the 408 (#141), Hunchentoot has no read timeout (#140). `(make-request-body-stream source on-error)` is the wrapper backends use for it.
+A body that stops arriving signals `request-body-timeout` where the app reads it. An app that does not handle it gets `408 Request Timeout` and `Connection: close` from the server (#132). Over TLS too, with a close_notify after the 408 (#140, #141): async and Hunchentoot make their TLS streams with io-socket's `wrap-tls-server`. There the same time limits the handshake. `(make-request-body-stream source on-error)` is the wrapper backends use for it.
 
 `start` with `:background nil` returns after `stop` from another thread, on every backend (#125). A backend whose own loop does not block calls `wait-until-stopped`.
 

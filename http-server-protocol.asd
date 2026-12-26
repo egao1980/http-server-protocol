@@ -31,6 +31,7 @@
                "hunchentoot"
                "concurrency-protocol"
                "usocket"
+               "io-socket/tls"
                (:version "cl-stack-ssl" "3.5.9.16")
                "flexi-streams")
   :pathname "tests"

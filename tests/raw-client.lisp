@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -24,24 +24,32 @@
 (defun %octets->string (octets)
   (map 'string #'code-char octets))
 
-(defun raw-exchange (port request &key (timeout 5) until then-send then-when)
+(defun raw-exchange (port request &key (timeout 5) until then-send then-when tls)
   "Send REQUEST (a string) on a fresh connection to PORT and read the reply.
+The connection is plain, or with TLS a TLS one (no verification).
 THEN-SEND (a string) goes out on the same connection once THEN-WHEN (a
 function of the text so far) is true.
 Stops at EOF, at TIMEOUT seconds, or when UNTIL (a function of the text
-so far) is true.  Returns (values text closed-p).
+so far) is true.  Returns (values text closed-p error); ERROR is what ended
+the read other than EOF, over TLS a close without close_notify too.
 Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
   (let* (
          ;; :TIMEOUT is the read timeout too: past the deadline, or the reader
          ;; would take a silent open connection for a closed one.
-         (sock (usocket:socket-connect "127.0.0.1" port
-                                       :element-type '(unsigned-byte 8)
-                                       :timeout (+ timeout 5)))
-         (stream (usocket:socket-stream sock))
+         (sock (unless tls
+                 (usocket:socket-connect "127.0.0.1" port
+                                         :element-type '(unsigned-byte 8)
+                                         :timeout (+ timeout 5))))
+         (stream (if tls
+                     (io-socket:tls-connect "127.0.0.1" port
+                                            :read-timeout (+ timeout 5)
+                                            :verify nil :strict-eof t)
+                     (usocket:socket-stream sock)))
          (lock (stack-concurrency:make-lock))
          (out (make-array 0 :element-type '(unsigned-byte 8)
                             :adjustable t :fill-pointer 0))
          (closed-p nil)
+         (failure nil)
          (deadline (+ (get-internal-real-time)
                       (* timeout internal-time-units-per-second))))
     (flet ((text () (stack-concurrency:with-lock (lock) (%octets->string out))))
@@ -54,7 +62,7 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
                      (stack-concurrency:make-thread
                       (lambda ()
                         (loop for byte = (handler-case (read-byte stream nil :eof)
-                                           (error () :eof))
+                                           (error (e) (setf failure e) :eof))
                               until (eq byte :eof)
                               do (stack-concurrency:with-lock (lock)
                                    (vector-push-extend byte out))
@@ -71,8 +79,10 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
                             (finish-output stream))
                           (setf then-send nil))
                         (sleep 0.02))
-               (values (text) closed-p)))
-        (ignore-errors (usocket:socket-close sock))))))
+               (values (text) closed-p failure)))
+        (ignore-errors (if tls
+                           (close stream :abort t)
+                           (usocket:socket-close sock)))))))
 
 (defun get-request (path &key close (method "GET"))
   (let ((crlf (format nil "~c~c" #\return #\linefeed)))
@@ -746,25 +756,46 @@ method is case-sensitive (RFC 9110 9.1), so get is not GET."
           (if chunked "Transfer-Encoding: chunked" "Content-Length: 10")
           (%crlf) (%crlf) (if chunked (format nil "A~A" (%crlf)) "")))
 
-(defun check-body-timeout (port text-fn)
+(defun check-body-timeout (port text-fn &key tls)
   "#132: a client that stops inside a request body gets 408 (RFC 9110 15.5.9)
-and the connection closes; it is no app error.  The server on PORT has a
-read timeout well under 4 s.  TEXT-FN gives the new log text."
+and the connection closes; it is no app error.  The server on PORT (TLS: over
+TLS, #140, #141) has a read timeout well under 4 s.  TEXT-FN gives the new log
+text."
   (funcall text-fn)
   (dolist (path '("/echo" "/own-body-error"))
     (dolist (chunked '(nil t))
-      (multiple-value-bind (text closed-p)
-          (raw-exchange port (%stalled-put path chunked) :timeout 4)
+      (multiple-value-bind (text closed-p failure)
+          (raw-exchange port (%stalled-put path chunked) :timeout 4 :tls tls)
         (rove:testing (format nil "~A, chunked ~A" path chunked)
           (rove:ok (eql 0 (search "HTTP/1.1 408" text)) (format nil "408: ~S" text))
           (rove:ok (= 1 (count-of "HTTP/1.1" text)) "one reply")
           (rove:ok (member "connection: close" (%head-lines text) :test #'string=)
                    "it says close")
           (rove:ok closed-p "closed")
+          (when tls
+            (rove:ok (null failure) (format nil "with close_notify: ~A" failure)))
           (when (string= path "/own-body-error")
             (rove:ok (search "stopped sending" text) "the app's own answer"))))))
   (let ((log (funcall text-fn)))
     (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))))
+
+(defun check-silent-tls-clients (port)
+  "#140: a client that sends no ClientHello, or nothing after the handshake,
+does not hold its connection past the read timeout."
+  (let ((sock (usocket:socket-connect "127.0.0.1" port
+                                      :element-type '(unsigned-byte 8) :timeout 10)))
+    (unwind-protect
+         (let ((start (get-internal-real-time)))
+           ;; EOF or a reset: closed either way
+           (loop until (handler-case (eq :eof (read-byte (usocket:socket-stream sock) nil :eof))
+                         (error () t)))
+           (rove:ok (< (- (get-internal-real-time) start)
+                       (* 4 internal-time-units-per-second))
+                    "no ClientHello: closed"))
+      (usocket:socket-close sock)))
+  (multiple-value-bind (text closed-p) (raw-exchange port "" :timeout 4 :tls t)
+    (rove:ok (string= "" text) "no request: no reply")
+    (rove:ok closed-p "no request: closed")))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns
