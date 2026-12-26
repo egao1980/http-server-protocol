@@ -117,6 +117,9 @@
 (deftest async-client-connection-close-closes
   (%with-async (port) (check-client-close port)))
 
+(deftest async-server-name-and-port
+  (%with-async (port) (check-server-name port)))
+
 (deftest async-bad-framing-is-400-and-close
   (%with-async (port)
     (check-bad-framing port)))

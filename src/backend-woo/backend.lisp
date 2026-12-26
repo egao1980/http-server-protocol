@@ -202,6 +202,13 @@ request's header."
                  env))
         env)))
 
+(defun %request-env (server env)
+  "Woo's ENV as the app gets it.  Woo takes :SERVER-PORT from the Host field; it
+is the port SERVER listens on (#134)."
+  (let ((env (%peer-env env)))
+    (setf (getf env :server-port) (server-port server))
+    env))
+
 (defun %client-context (server)
   "SSL_CTX that asks for (and with :REQUIRED demands) a client certificate
 from SERVER's client CA, or NIL."
@@ -248,7 +255,7 @@ An error before the head is a 500 (Woo's own has an empty body, #25)."
 span covers the app and its reply."
   (lambda (raw-env)
     (lambda (responder)
-      (let ((env (%peer-env raw-env)))
+      (let ((env (%request-env server raw-env)))
         (with-request-span (:method (string (getf env :request-method))
                             :target (getf env :request-uri)
                             :peer-addr (getf env :remote-addr)

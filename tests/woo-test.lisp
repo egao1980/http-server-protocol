@@ -122,6 +122,8 @@ seconds without data end it too."
         (testing path (check-connection-close port path)))))
   (deftest woo-client-connection-close-closes
     (%with-woo (port) (check-client-close port)))
+  (deftest woo-server-name-and-port
+    (%with-woo (port) (check-server-name port)))
   ;; #57: fast-http refuses these already; kept as a regression check.
   (deftest woo-bad-framing-is-400-and-close
     (%with-woo (port)

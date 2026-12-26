@@ -80,19 +80,6 @@
     (http2/core:process-end-headers conn stream)
     (ok (null env) "a plain CONNECT with that field is no WebSocket")))
 
-(deftest split-authority-empty-port
-  ;; #83: port = *DIGIT, so "host:" is the default port, not a 500.
-  (loop for (authority host port) in '(("h" "h" 443)
-                                       ("h:8443" "h" 8443)
-                                       ("h:" "h" 443)
-                                       ("[::1]" "[::1]" 443)
-                                       ("[::1]:8443" "[::1]" 8443)
-                                       ("[::1]:" "[::1]" 443))
-        do (ok (equal (list host port)
-                      (multiple-value-list
-                       (http-server-backend-http2::%split-authority authority)))
-               authority)))
-
 ;;; Response-error contract over HTTP/2 (#19).  HTTP/2 has no "close the
 ;;; connection mid-body": the protocol equivalent is RST_STREAM.  Late
 ;;; failure → RST_STREAM INTERNAL_ERROR (no END_STREAM), logged once.

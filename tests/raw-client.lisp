@@ -8,7 +8,7 @@
            #:check-streaming-ok #:check-late-abort #:check-early-500
            #:check-empty-503 #:burst #:status-line
            #:post-request #:check-unread-body #:check-unread-large-body
-           #:check-connection-close #:check-client-close #:check-body-timeout #:check-bad-framing #:check-server-header
+           #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
            #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption))
 
@@ -261,6 +261,11 @@ error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
        (handler-case (progn (read-request-body env) '(200 () ("read")))
          (http-server-protocol:request-body-error (c)
            (http-server-protocol:request-body-error-response c))))
+      ((string= path "/host")
+       (list 200 (list :content-type "text/plain")
+             (list (format nil "name=~A port=~A host=~A" (getf env :server-name)
+                           (getf env :server-port)
+                           (gethash "host" (getf env :headers))))))
       ((string= path "/text")
        (let ((text (http-server-protocol:request-body-text env :max-bytes nil)))
          (list 200 (list :content-type "text/plain")
@@ -707,6 +712,15 @@ is not chunked."
                  (format nil "~A: not chunked" path))
         (rove:ok (string= "" (subseq text (or (header-end text) 0)))
                  (format nil "~A: no body" path))))))
+
+(defun check-server-name (port)
+  "#134: :SERVER-NAME is the name the client asked for, :SERVER-PORT the port
+the server listens on, and the Host field reaches the app as sent."
+  (let ((text (raw-exchange port (format nil "GET /host HTTP/1.1~AHost: Example.test:81~AConnection: close~A~A"
+                                         (%crlf) (%crlf) (%crlf) (%crlf)))))
+    (rove:ok (search (format nil "name=Example.test port=~D host=Example.test:81" port)
+                     text)
+             text)))
 
 (defun check-odd-requests (port)
   "#116: an escape past U+10FFFF is the app's to judge, in path and query; a

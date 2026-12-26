@@ -546,6 +546,9 @@ connection (#132).  The rest of the body is given up, not waited for."
               (clack.handler.hunchentoot::acceptor-handle-request acceptor request)))
         (hunchentoot:*catch-errors-p* nil))
     (%octet-raw-body env)
+    ;; Clack takes it from the Host field; it is the port the server listens on
+    ;; (#134).
+    (setf (getf env :server-port) (server-port (%server acceptor)))
     (setf *%exchange* (%make-exchange (getf env :raw-body)
                                       (getf env :content-length)
                                       (hunchentoot::input-chunking-p)))

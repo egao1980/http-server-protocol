@@ -1,5 +1,6 @@
 (defpackage #:http-server-backend-http2
   (:use #:cl)
+  (:local-nicknames (#:hp #:http-protocol))
   (:export #:http2-server-backend
            #:http2-server
            #:http2-server-log

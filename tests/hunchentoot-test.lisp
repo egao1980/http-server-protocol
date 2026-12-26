@@ -353,6 +353,9 @@
 (deftest client-connection-close-closes
   (%with-streaming-server (port log) (check-client-close port)))
 
+(deftest server-name-and-port
+  (%with-streaming-server (port log) (check-server-name port)))
+
 ;;; #41: the app reads the request body (Content-Length, chunked, large).
 
 (deftest request-body-is-readable

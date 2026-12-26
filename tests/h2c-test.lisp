@@ -51,11 +51,11 @@ VALUE as plain ASCII octets (RFC 7541 6.2.2)."
                   (make-array 0 :element-type '(unsigned-byte 8))
                   (%read-octets stream length)))))))
 
-(defun %h2c-exchange (port path &key (timeout 5))
-  "GET PATH over h2c on PORT.  (values status-seen-p body-text), where
-STATUS-SEEN-P is true when a HEADERS frame came on stream 1 and BODY-TEXT
-is the DATA of stream 1 up to END_STREAM.  NIL when the reply did not
-come within TIMEOUT seconds."
+(defun %h2c-exchange (port path &key (timeout 5) (headers (%h2c-get-headers path)))
+  "GET PATH over h2c on PORT, with the HPACK block HEADERS.  (values
+status-seen-p body-text), where STATUS-SEEN-P is true when a HEADERS frame
+came on stream 1 and BODY-TEXT is the DATA of stream 1 up to END_STREAM.  NIL
+when the reply did not come within TIMEOUT seconds."
   ;; Read the buffered stream itself. A socket readiness probe can miss a
   ;; second frame already buffered by the first read on Windows.
   (handler-case
@@ -67,7 +67,7 @@ come within TIMEOUT seconds."
             (write-sequence (map '(vector (unsigned-byte 8)) #'char-code +h2c-preface+)
                             stream)
             (write-sequence (%h2-frame 4 0 0 #()) stream)
-            (write-sequence (%h2-frame 1 #x05 1 (%h2c-get-headers path)) stream)
+            (write-sequence (%h2-frame 1 #x05 1 headers) stream)
             (force-output stream)
             (loop
               (destructuring-bind (&optional type flags id payload)
@@ -126,6 +126,48 @@ come within TIMEOUT seconds."
       (ok headers-p)
       (ok (and body (eql 0 (search "addr=127.0.0.1 port=" body))) body))))
 
+(defun %h2c-host-headers (path authority &rest hosts)
+  "HPACK block of GET PATH over http with :authority AUTHORITY (or NIL: none)
+and a host field for each of HOSTS."
+  (apply #'concatenate '(vector (unsigned-byte 8))
+         (vector #x82 #x86)
+         (%hpack-literal 4 path)
+         (if authority (%hpack-literal 1 authority) #())
+         (loop for host in hosts
+               collect (vector 0 4)
+               collect (map 'vector #'char-code "host")
+               collect (vector (length host))
+               collect (map 'vector #'char-code host))))
+
+(deftest h2-authority-is-the-host
+  ;; #134, RFC 9113 8.3.1: :authority stands for Host; a Host naming another
+  ;; server, or no name at all, is a malformed request.
+  (%with-h2c (port)
+    (flet ((ask (authority &rest hosts)
+             (nth-value 1 (%h2c-exchange
+                           port "/host"
+                           :headers (apply #'%h2c-host-headers "/host" authority hosts))))
+           (answer (name host)
+             (format nil "name=~A port=~D host=~A" name port host)))
+      (ok (equal (answer "attacker.example" "attacker.example:81")
+                 (ask "attacker.example:81")))
+      (ok (equal (answer "[::1]" "[::1]:") (ask "[::1]:")) "empty port (#83)")
+      (ok (equal (answer "a.test" "a.test") (ask "a.test" "A.test:80"))
+          "the same Host: case and the default port do not matter")
+      (ok (equal (answer "a.test" "a.test") (ask nil "a.test"))
+          "no :authority: the Host field")
+      (loop for (authority . hosts) in '(("attacker.example" "localhost")
+                                         ("localhost" "attacker.example")
+                                         ("a.test:81" "a.test:82")
+                                         ("a.test" "a.test" "b.test")
+                                         (nil "a.test" "b.test")
+                                         ("user@a.test")
+                                         ("a b")
+                                         ("")
+                                         (nil))
+            do (ok (equal "Bad Request" (apply #'ask authority hosts))
+                   (format nil "400: ~S ~S" authority hosts))))))
+
 (deftest h2c-listener-http1-contract
   ;; The same app contract as the HTTP/1.1 backends.
   (%with-h2c (port)
@@ -137,6 +179,7 @@ come within TIMEOUT seconds."
     (http-server-protocol/tests/raw:check-echo-body port)
     (http-server-protocol/tests/raw:check-connection-close port "/close")
     (http-server-protocol/tests/raw:check-client-close port)
+    (http-server-protocol/tests/raw:check-server-name port)
     (http-server-protocol/tests/raw:check-bad-framing port)
     (http-server-protocol/tests/raw:check-head-has-no-body port)
     (http-server-protocol/tests/raw:check-odd-requests port)))

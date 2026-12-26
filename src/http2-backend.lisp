@@ -119,17 +119,27 @@ backend (#98, #114)."
     (values (encoding-protocol:percent-decode (subseq p 0 q) :lenient t)
             (and q (subseq p (1+ q))))))
 
-(defun %split-authority (authority &optional (default 443))
-  "Host and port of an :authority value. An empty or missing port is DEFAULT
-(RFC 3986 3.2.3: port = *DIGIT, #83)."
-  (let* ((a (or authority ""))
-         (colon (position #\: a :from-end t))
-         (port (and colon (plusp colon) (subseq a (1+ colon)))))
-    (cond ((and port (string= port ""))
-           (values (subseq a 0 colon) default))
-          ((and port (every #'digit-char-p port))
-           (values (subseq a 0 colon) (parse-integer port)))
-          (t (values a default)))))
+(defun %request-host (stream)
+  "The Host of STREAM's request and its name without the port.  :AUTHORITY stands
+for Host (RFC 9113 8.3.1).  No name, a bad one or a Host field that names
+another server is an HP:HTTP-REQUEST-ERROR (400): a Host check in the app must
+see what the client asked for (#134)."
+  (let* ((default (if (equal (http2/core:get-scheme stream) "http") 80 443))
+         (hosts (loop for (name . value) in (http2-stream-request-header-list stream)
+                      when (string= name "host") collect value))
+         (host (or (http2/core:get-authority stream) (first hosts) "")))
+    (flet ((split (field)
+             (multiple-value-bind (name port) (hp:parse-host-field field)
+               (unless name
+                 (error 'hp:bad-header-field :message "no :authority or host"))
+               (values name (or port default)))))
+      (multiple-value-bind (name port) (split host)
+        (dolist (other hosts)
+          (multiple-value-bind (other-name other-port) (split other)
+            (unless (and (string-equal name other-name) (= port other-port))
+              (error 'hp:bad-header-field
+                     :message "host does not name the same server as :authority"))))
+        (values host name)))))
 
 (defun ensure-http2-connect-classes ()
   "True.  The CONNECT-aware classes are defined when this system loads (#50)."
@@ -383,22 +393,23 @@ network stream NET, or NIL.  The TLS client certificate (#42) is read once."
     (and net (%stream-peer net))))
 
 (defun %clack-env (stream &key connect-p)
+  "The Clack env of STREAM's request, or an HP:HTTP-REQUEST-ERROR."
   (let* ((path (or (http2/core:get-path stream) "/"))
-         (authority (or (http2/core:get-authority stream) ""))
          (method (http2/core:get-method stream))
          (headers (http2-stream-request-headers stream))
          (body (and (not connect-p) (%request-body stream)))
+         (server (http2-connect-server (http2/core:get-connection stream)))
          (peer (%peer stream)))
     (multiple-value-bind (path-info query) (%split-path-query path)
-      (multiple-value-bind (server-name server-port) (%split-authority authority
-                                                                       (if (equal (http2/core:get-scheme stream) "http") 80 443))
+      (multiple-value-bind (host server-name) (%request-host stream)
+        (setf (gethash "host" headers) host)
         (list :request-method (%method-keyword method)
               :script-name ""
               :path-info path-info
               :query-string query
               :url-scheme (or (http2/core:get-scheme stream) "https")
               :server-name server-name
-              :server-port server-port
+              :server-port (http-server-protocol:server-port server)
               :server-protocol :http/2
               :request-uri path
               ;; CONNECT keeps the h2 stream (a tunnel, not a body)
@@ -569,29 +580,40 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
     (http2/core:flush-http2-data conn)
     (http2/core:close-http2-stream stream :reset)))
 
+(defun %refuse-request (stream status text reason)
+  "Answer STATUS with TEXT; the app is not called."
+  (%log-refused stream status reason)
+  (%send-full-response stream status '(:content-type "text/plain") (list text)
+                       nil (lambda ())))
+
+(defun %run-app (stream env connect-p head-sent)
+  "Call the app with ENV and send its response on STREAM."
+  (let* ((app (http2-connect-app (http2/core:get-connection stream)))
+         (response (funcall app env)))
+    (etypecase response
+      (function
+       (funcall response (if connect-p
+                             (%connect-responder stream head-sent)
+                             (%http-responder stream head-sent))))
+      (cons
+       (destructuring-bind (status headers &optional body) response
+         (%send-full-response stream status headers body connect-p head-sent))))))
+
 (defun %answer-clack (stream connect-p)
-  (let* ((conn (http2/core:get-connection stream))
-         (app (http2-connect-app conn))
-         (late nil)
-         (head-sent (lambda () (setf late t))))
+  (let ((late nil))
     (handler-case
-        (cond
-          ((null (%method-keyword (http2/core:get-method stream)))
-           (%log-refused stream 501 "unknown method")
-           (%send-full-response stream 501 '(:content-type "text/plain")
-                                '("Not Implemented") connect-p head-sent))
-          (t
-           (let ((response (funcall app (%clack-env stream :connect-p connect-p))))
-             (etypecase response
-               (function
-                (funcall response (if connect-p
-                                      (%connect-responder stream head-sent)
-                                      (%http-responder stream head-sent))))
-               (cons
-                (destructuring-bind (status headers &optional body) response
-                  (%send-full-response stream status headers body connect-p head-sent)))))))
+        (multiple-value-bind (env problem)
+            (handler-case (%clack-env stream :connect-p connect-p)
+              (hp:http-request-error (e) (values nil e)))
+          (cond
+            ((null (%method-keyword (http2/core:get-method stream)))
+             (%refuse-request stream 501 "Not Implemented" "unknown method"))
+            (problem
+             (%refuse-request stream (hp:request-error-status problem) "Bad Request"
+                              (princ-to-string problem)))
+            (t (%run-app stream env connect-p (lambda () (setf late t))))))
       (error (e)
-        (%log-app-error conn e late)
+        (%log-app-error (http2/core:get-connection stream) e late)
         (cond
           (late (%reset-stream stream))
           (connect-p (%send-status-headers stream 500 '() :end-stream t))
