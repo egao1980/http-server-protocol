@@ -1,5 +1,5 @@
 (defsystem "http-server-http1"
-  :version "0.2.0"
+  :version "0.2.1"
   :description "HTTP/1.1 connections for http-server-protocol backends: any binary stream, Clack app contract"
   :author "Nikolai Matiushev"
   :license "MIT"

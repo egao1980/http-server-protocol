@@ -221,3 +221,66 @@ Content-Length of body), or signals."
                     label)
              (when server (srv:stop server)))
            (ok (%nothing-listens-p port) (format nil "~A: nothing listens" label))))
+
+;;; #140: read timeout and stop over TLS.
+
+(deftest body-timeout-over-tls-is-408
+  (let* ((log (make-string-output-stream))
+         (server (srv:serve #'contract-app
+                            :host "127.0.0.1" :port 0 :log log
+                            :ssl-cert (%cert "server.crt") :ssl-key (%cert "server.key")
+                            :backend (http-server-backend-hunchentoot:make-hunchentoot-backend
+                                      :read-timeout 0.5)))
+         (port (srv:server-port server)))
+    (unwind-protect
+         (progn
+           (check-body-timeout port (lambda () (get-output-stream-string log)) :tls t)
+           (check-silent-tls-clients port)
+           (let ((log (get-output-stream-string log)))
+             (ok (zerop (count-of "Error while" log))
+                 (format nil "a silent client is no error: ~S" log))))
+      (srv:stop server))))
+
+(deftest tls-end
+  (let ((server (srv:serve #'contract-app
+                           :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                           :ssl-cert (%cert "server.crt") :ssl-key (%cert "server.key"))))
+    (unwind-protect (check-tls-end (srv:server-port server))
+      (srv:stop server))))
+
+(deftest stop-ends-idle-tls-workers
+  ;; #80 over TLS
+  (let* ((before (stack-concurrency:all-threads))
+         (server (srv:serve #'contract-app
+                            :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                            :ssl-cert (%cert "server.crt") :ssl-key (%cert "server.key")))
+         (tls (io-socket:tls-connect "127.0.0.1" (srv:server-port server)
+                                     :read-timeout 5 :verify nil)))
+    (unwind-protect
+         (let ((workers (progn (sleep 0.3) (%live-workers before))))
+           (ok workers "a worker holds the idle connection")
+           (srv:stop server)
+           (ok (loop repeat 100
+                     thereis (notany #'stack-concurrency:thread-alive-p workers)
+                     do (sleep 0.02))
+               "no worker outlives STOP"))
+      (srv:stop server)
+      (close tls :abort t))))
+
+(deftest worker-cap-over-tls-answers-503
+  (let ((server (srv:serve #'contract-app
+                           :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                           :ssl-cert (%cert "server.crt") :ssl-key (%cert "server.key")
+                           :backend (http-server-backend-hunchentoot:make-hunchentoot-backend
+                                     :max-thread-count 2 :max-accept-count 3)))
+        (idle '()))
+    (unwind-protect
+         (progn
+           (dotimes (i 2)
+             (push (io-socket:tls-connect "127.0.0.1" (srv:server-port server)
+                                          :read-timeout 5 :verify nil)
+                   idle))
+           (let ((text (raw-exchange (srv:server-port server) "" :timeout 4 :tls t)))
+             (ok (eql 0 (search "HTTP/1.1 503" text)) (format nil "503: ~S" text))))
+      (dolist (tls idle) (close tls :abort t))
+      (srv:stop server))))

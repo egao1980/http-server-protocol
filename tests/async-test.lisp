@@ -117,6 +117,9 @@
 (deftest async-client-connection-close-closes
   (%with-async (port) (check-client-close port)))
 
+(deftest async-http-1.0-stream-is-not-chunked
+  (%with-async (port) (check-http-1.0-stream port)))
+
 (deftest async-server-name-and-port
   (%with-async (port) (check-server-name port)))
 
@@ -157,13 +160,33 @@
                                                        :log (make-broadcast-stream))
    #'answers-ok-p))
 
+(defun %idle-connection (port)
+  "A socket whose GET /ok was answered; the connection stays open."
+  (let* ((socket (usocket:socket-connect "127.0.0.1" port
+                                         :element-type '(unsigned-byte 8) :timeout 5))
+         (stream (usocket:socket-stream socket)))
+    (write-sequence (map '(vector (unsigned-byte 8)) #'char-code (get-request "/ok"))
+                    stream)
+    (finish-output stream)
+    (read-byte stream)
+    socket))
+
 (deftest async-stop-during-loop-exit
-  ;; Exercise the handoff between the stopping thread and the loop owner.
-  (dotimes (i 30)
-    (let ((server (srv:serve #'contract-app :backend (async:make-async-backend)
-                                            :host "127.0.0.1" :port 0
-                                            :log (make-broadcast-stream))))
-      (ok (eq server (srv:stop server))))))
+  ;; #135: the loop owner closed the loop between STOP and WAKE.  It shows with
+  ;; idle connections, whose last task wakes the loop just then: 144 of 1000
+  ;; stops failed with four of them, none without.
+  (let ((failures '()))
+    (dotimes (i 120)
+      (let* ((server (srv:serve #'contract-app :backend (async:make-async-backend)
+                                               :host "127.0.0.1" :port 0
+                                               :log (make-broadcast-stream)))
+             (sockets (loop repeat 4
+                            collect (%idle-connection (srv:server-port server)))))
+        (handler-case (srv:stop server)
+          (error (e)
+            (push (princ-to-string e) failures)))
+        (mapc #'usocket:socket-close sockets)))
+    (ok (null failures) (format nil "stops that failed: ~S" failures))))
 
 (deftest async-port-0-reports-the-bound-port
   (%with-async (port)
@@ -308,6 +331,17 @@
                                                  :timeout 2)
                        (error () ""))))
         "no plaintext answer")))
+
+(deftest async-body-timeout-over-tls-is-408
+  ;; #141
+  (%with-async (port :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key")
+                     :backend (async:make-async-backend :read-timeout 0.5))
+    (check-body-timeout port #'%logged :tls t)
+    (check-silent-tls-clients port)))
+
+(deftest async-tls-end
+  (%with-async (port :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key"))
+    (check-tls-end port)))
 
 ;;; #99: mutual TLS, as the README section "Mutual TLS" and the hunchentoot
 ;;; suite (hunchentoot-mtls-test.lisp).

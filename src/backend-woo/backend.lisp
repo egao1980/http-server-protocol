@@ -127,7 +127,7 @@ a pathname body must name a file that opens (#127)."
 when the response is already complete."
   (lambda (body &key close &allow-other-keys)
     (%check-chunk body)
-    (when (and close writer) (%abort-socket socket))))
+    (when (and close writer) (%close-socket socket))))
 
 (defun %woo-response (env response)
   "RESPONSE, a checked (status headers [body]), as Woo should get it.  A list
@@ -152,11 +152,12 @@ the start of a stream (#116)."
       (list (first response) (second response) nil)
       response))
 
-(defun %abort-socket (socket)
-  "Close SOCKET after the bytes already queued are written."
+(defun %close-socket (socket &key abort)
+  "Close SOCKET after the bytes already queued are written.  ABORT: without a
+TLS close_notify, so the client sees that the reply was cut (#137)."
   (when (woo.ev.socket:socket-open-p socket)
     (woo.ev:with-async-writing
-        (socket :write-cb (lambda (s) (woo.ev:close-socket s))))))
+        (socket :write-cb (lambda (s) (woo.ev:close-socket s :abort abort))))))
 
 (defparameter +internal-error+
   '(500 (:content-type "text/plain") ("Internal Server Error"))
@@ -186,7 +187,7 @@ request's header."
   "WRITER that closes SOCKET after the last chunk."
   (lambda (body &rest args &key close &allow-other-keys)
     (apply writer body args)
-    (when close (%abort-socket socket))))
+    (when close (%close-socket socket))))
 
 ;;; TLS client certificate (#42): every TLS request's env gets
 ;;; :SSL-CLIENT-CERT (DER or NIL) and :SSL-CLIENT-VERIFIED.
@@ -246,7 +247,7 @@ An error before the head is a 500 (Woo's own has an empty body, #25)."
                 (send (%complete-response response))))
         (error (e)
           (log-app-error server +logger+ e :late head-sent)
-          (cond (head-sent (%abort-socket socket))
+          (cond (head-sent (%close-socket socket :abort t))
                 (t (note-response-status 500)
                    (funcall responder (%woo-response env +internal-error+)))))))))
 

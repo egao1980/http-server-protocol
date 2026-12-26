@@ -23,6 +23,7 @@
     ("HUNCHENTOOT" "ACCEPTOR-SHUTDOWN-LOCK" :function)
     ("HUNCHENTOOT" "ACCEPTOR-SHUTDOWN-P" :function)
     ("HUNCHENTOOT" "ACCEPTOR-TASKMASTER" :function)
+    ("HUNCHENTOOT" "HANDLE-INCOMING-CONNECTION%" :function)
     ("HUNCHENTOOT" "SET-TIMEOUTS" :function)
     ("HUNCHENTOOT" "WITH-LOCK-HELD" :function)
     ("CLACK.HANDLER.HUNCHENTOOT" "CLACK-ACCEPTOR" :class)
@@ -217,15 +218,26 @@ certificate, or NIL.")))
 (:CERT der :VERIFIED flag) once read.  NIL on a plain connection.")
 
 #-hunchentoot-no-ssl
-(defmethod hunchentoot:initialize-connection-stream :around ((acceptor stack-ssl-acceptor) stream)
+(defmethod hunchentoot:initialize-connection-stream ((acceptor stack-ssl-acceptor) stream)
+  "The TLS side of the connection is io-socket's (#140): its reads and writes
+end at the acceptor's timeouts, which cl+ssl's own stream does not do, and the
+server can still answer after a read timeout.  The handshake has the same
+limit."
   (declare (ignore stream))
-  (let* ((ctx (%client-context acceptor))
-         (tls (if ctx
-                  (cl+ssl:with-global-context (ctx)
-                    (call-next-method))
-                  (call-next-method))))
-    (setf *%peer* (list :stream tls))
-    tls))
+  (let ((raw (%wrap-socket acceptor))
+        (ctx (%client-context acceptor)))
+    (flet ((handshake ()
+             (io:wrap-tls-server
+              raw
+              :certificate (hunchentoot:acceptor-ssl-certificate-file acceptor)
+              :key (hunchentoot:acceptor-ssl-privatekey-file acceptor)
+              :password (hunchentoot:acceptor-ssl-privatekey-password acceptor)
+              :handshake-timeout (hunchentoot:acceptor-read-timeout acceptor))))
+      (let ((tls (if ctx
+                     (cl+ssl:with-global-context (ctx) (handshake))
+                     (handshake))))
+        (setf *%peer* (list :stream (io:tls-stream-ssl-stream tls)))
+        tls))))
 
 (defun %peer-env (env)
   "ENV plus the TLS client certificate keys, on a TLS connection."
@@ -395,15 +407,49 @@ close frees what is left."
 ;;; Hunchentoot's loop sees SHUTDOWN-P.
 
 (defstruct (%connection (:constructor %make-connection (socket)))
-  socket (busy nil))
+  socket
+  (raw nil)                             ; io-socket's stream on SOCKET (TLS, Windows)
+  (busy nil))
 
 (defvar *%connection* nil "This worker's %CONNECTION.")
+
+(defvar *%socket* nil
+  "The accepted socket this worker is for.  A connection over the worker cap gets
+its 503 outside PROCESS-CONNECTION: *%CONNECTION* is NIL there.")
 
 (defun %shutdown-connection (connection)
   "Shut down CONNECTION's socket both ways.  The peer may be gone already
 (ENOTCONN), which usocket does not map to its own condition types."
-  (handler-case (usocket:socket-shutdown (%connection-socket connection) :io)
+  (handler-case (let ((raw (%connection-raw connection)))
+                  (if raw
+                      (io:deadline-stream-shutdown raw)
+                      (usocket:socket-shutdown (%connection-socket connection) :io)))
     (error () nil)))
+
+(defmethod hunchentoot::handle-incoming-connection% :around
+  ((taskmaster hunchentoot:one-thread-per-connection-taskmaster) socket)
+  (let ((*%socket* socket))
+    (call-next-method)))
+
+(defun %wrap-socket (acceptor)
+  "This worker's socket as an io-socket stream with ACCEPTOR's timeouts."
+  (let* ((connection *%connection*)
+         (raw (io:wrap-socket (if connection (%connection-socket connection) *%socket*)
+                              :read-timeout (hunchentoot:acceptor-read-timeout acceptor)
+                              :write-timeout (hunchentoot:acceptor-write-timeout acceptor))))
+    (when connection
+      (stack-concurrency:with-lock ((%connections-lock acceptor))
+        (setf (%connection-raw connection) raw)
+        (when (hunchentoot::acceptor-shutdown-p acceptor)
+          (%shutdown-connection connection))))
+    raw))
+
+#+(and sbcl (or windows win32))
+(defmethod hunchentoot:initialize-connection-stream ((acceptor stack-acceptor) stream)
+  "SBCL's own socket stream ignores its timeout on Windows (#144): a silent
+client held its worker there."
+  (declare (ignore stream))
+  (%wrap-socket acceptor))
 
 (defun %shutdown-idle-connections (acceptor)
   (stack-concurrency:with-lock ((%connections-lock acceptor))
@@ -443,6 +489,20 @@ close frees what is left."
       (stack-concurrency:with-lock ((%connections-lock acceptor))
         (setf (%connections acceptor)
               (delete *%connection* (%connections acceptor)))))))
+
+(defmethod hunchentoot:process-connection ((acceptor stack-acceptor-mixin) socket)
+  "A client that is silent in the TLS handshake, between requests or in a
+request head ends its connection, also when the stream is io-socket's: no
+error.  Hunchentoot knows only usocket's timeouts."
+  (declare (ignore socket))
+  (handler-bind ((io:io-timeout
+                   (lambda (e)
+                     (declare (ignore e))
+                     (unless (%connection-busy *%connection*)
+                       (log-server-event (%server acceptor) :debug +logger+
+                                         "connection timed out")
+                       (throw '%abort-connection nil)))))
+    (call-next-method)))
 
 ;;; Request framing (#57, RFC 9112 6.3).  Hunchentoot 1.3.1 serves a
 ;;; request with both Content-Length and Transfer-Encoding (chunked wins:
@@ -511,10 +571,12 @@ else UTF-8."
     env))
 
 (defun %socket-timeout-p (condition)
-  "True when CONDITION is this Lisp's read timeout; usocket knows them."
-  (handler-case (usocket:with-mapped-conditions () (error condition))
-    (usocket:timeout-error () t)
-    (error () nil)))
+  "True when CONDITION is a read timeout: io-socket's (TLS) or this Lisp's,
+which usocket knows."
+  (or (typep condition 'io:io-read-timeout)
+      (handler-case (usocket:with-mapped-conditions () (error condition))
+        (usocket:timeout-error () t)
+        (error () nil))))
 
 (defun %app-body (exchange raw)
   "RAW as the app reads it: a read timeout is REQUEST-BODY-TIMEOUT and ends the

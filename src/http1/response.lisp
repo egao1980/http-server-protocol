@@ -20,6 +20,7 @@
   (status nil)                          ; the status sent, once the head is out
   (body nil)                            ; streamed body stream, or NIL
   (finished nil)
+  (aborted nil)
   (peer-error nil))
 
 (defun %header-name (name)
@@ -136,6 +137,7 @@ status or body element fails before any octet is written."
 (defun %abort (exchange)
   "End a streamed body without its last chunk; the connection closes."
   (setf (exchange-finished exchange) t
+        (exchange-aborted exchange) t
         (exchange-close exchange) t)
   (let ((body (exchange-body exchange)))
     (when (and body (not (eq body (exchange-stream exchange))))

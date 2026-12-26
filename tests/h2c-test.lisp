@@ -195,6 +195,7 @@ and a host field for each of HOSTS."
     (http-server-protocol/tests/raw:check-echo-body port)
     (http-server-protocol/tests/raw:check-connection-close port "/close")
     (http-server-protocol/tests/raw:check-client-close port)
+    (http-server-protocol/tests/raw:check-http-1.0-stream port)
     (http-server-protocol/tests/raw:check-server-name port)
     (http-server-protocol/tests/raw:check-bad-framing port)
     (http-server-protocol/tests/raw:check-head-has-no-body port)
