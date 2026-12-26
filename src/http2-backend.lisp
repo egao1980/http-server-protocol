@@ -6,6 +6,8 @@
 ;;; Requires TLS certs.  http2/server/threaded is a dependency (#50): only
 ;;; its exported symbols are used (#87).
 
+(defparameter +logger+ "HTTP-SERVER-BACKEND-HTTP2" "The logger of this backend's lines.")
+
 (defclass http2-server-backend (http-server-protocol:http-server-backend)
   ((ssl-client-ca :initarg :ssl-client-ca :initform nil :reader backend-ssl-client-ca)
    (ssl-client-verify :initarg :ssl-client-verify :initform nil
@@ -533,8 +535,6 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
              (when chunk
                (write-sequence (%octets chunk start end) out))
              (if close (close out) (force-output out)))))))))
-
-(defparameter +logger+ "HTTP-SERVER-BACKEND-HTTP2" "The logger of this backend's lines.")
 
 (defun %log-app-error (connection condition late)
   (http-server-protocol:log-app-error (http2-connect-server connection) +logger+
