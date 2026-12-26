@@ -241,6 +241,13 @@ Content-Length of body), or signals."
                  (format nil "a silent client is no error: ~S" log))))
       (srv:stop server))))
 
+(deftest tls-end
+  (let ((server (srv:serve #'contract-app
+                           :host "127.0.0.1" :port 0 :log (make-broadcast-stream)
+                           :ssl-cert (%cert "server.crt") :ssl-key (%cert "server.key"))))
+    (unwind-protect (check-tls-end (srv:server-port server))
+      (srv:stop server))))
+
 (deftest stop-ends-idle-tls-workers
   ;; #80 over TLS
   (let* ((before (stack-concurrency:all-threads))

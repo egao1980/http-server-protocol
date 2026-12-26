@@ -353,6 +353,9 @@
 (deftest client-connection-close-closes
   (%with-streaming-server (port log) (check-client-close port)))
 
+(deftest http-1.0-stream-is-not-chunked
+  (%with-streaming-server (port log) (check-http-1.0-stream port)))
+
 (deftest server-name-and-port
   (%with-streaming-server (port log) (check-server-name port)))
 

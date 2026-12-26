@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -533,6 +533,41 @@ length (/server) or is streamed (/ok); otherwise the connection stays open."
                           :then-when (lambda (s) (search done s)))))
                (rove:ok (= 2 (count-of "HTTP/1.1 200" text))
                         (format nil "~A: kept open without it" path))))))
+
+(defun check-http-1.0-stream (port)
+  "#138: a streamed reply to an HTTP/1.0 client is not chunked (RFC 9112 6.1):
+the octets as they are, then the connection closes."
+  (loop for (path body) in '(("/ok" "partial done") ("/stream-length" "abc"))
+        do (multiple-value-bind (text closed-p)
+               (raw-exchange port (format nil "GET ~A HTTP/1.0~A~A" path (%crlf) (%crlf))
+                             :timeout 4)
+             (rove:testing path
+               (rove:ok (search " 200 " text) "200")
+               (rove:ok (notany (lambda (line) (search "transfer-encoding" line))
+                                (%head-lines text))
+                        "no Transfer-Encoding")
+               (rove:ok (equal body (and (header-end text) (subseq text (header-end text))))
+                        (format nil "the body as it is: ~S" text))
+               (rove:ok closed-p "closed")))))
+
+(defun check-tls-end (port)
+  "#137: over TLS a reply that ends the connection ends with a close_notify
+(RFC 8446 6.1); one the app failed in ends without it, a truncation the client
+sees."
+  (dolist (path '("/ok" "/server" "/close-stream"))
+    (multiple-value-bind (text closed-p failure)
+        (raw-exchange port (get-request path :close t) :timeout 4 :tls t)
+      (rove:testing path
+        (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "200")
+        (rove:ok closed-p "closed")
+        (rove:ok (null failure) (format nil "a clean TLS end (~A)" failure)))))
+  (multiple-value-bind (text closed-p failure)
+      (raw-exchange port (get-request "/late") :timeout 4 :tls t)
+    (rove:testing "/late"
+      (rove:ok (search "partial" text) "the part before the error")
+      (rove:ok closed-p "closed")
+      (rove:ok (typep failure 'io-socket:tls-ragged-eof-error)
+               (format nil "no close_notify (~A)" failure)))))
 
 ;;; Request framing (#57, RFC 9112 6.3): a request whose length the server
 ;;; cannot tell for sure is refused with 400 and the connection is closed;

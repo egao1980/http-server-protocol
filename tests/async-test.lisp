@@ -117,6 +117,9 @@
 (deftest async-client-connection-close-closes
   (%with-async (port) (check-client-close port)))
 
+(deftest async-http-1.0-stream-is-not-chunked
+  (%with-async (port) (check-http-1.0-stream port)))
+
 (deftest async-server-name-and-port
   (%with-async (port) (check-server-name port)))
 
@@ -335,6 +338,10 @@
                      :backend (async:make-async-backend :read-timeout 0.5))
     (check-body-timeout port #'%logged :tls t)
     (check-silent-tls-clients port)))
+
+(deftest async-tls-end
+  (%with-async (port :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key"))
+    (check-tls-end port)))
 
 ;;; #99: mutual TLS, as the README section "Mutual TLS" and the hunchentoot
 ;;; suite (hunchentoot-mtls-test.lisp).

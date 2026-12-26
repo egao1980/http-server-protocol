@@ -15,7 +15,8 @@
   (remote-port nil :read-only t)
   (extra nil :read-only t)
   (connection-error nil :read-only t)
-  (read-timeout-p nil :read-only t))
+  (read-timeout-p nil :read-only t)
+  (aborted nil))
 
 (defun serve-connection (server stream
                          &key logger (scheme "http") remote-addr remote-port extra
@@ -24,6 +25,9 @@
                            (stop-p (constantly nil)) (busy (constantly nil)))
   "Answer the HTTP/1.1 requests on STREAM (binary, both ways) with SERVER's app
 until the connection should end.  The caller closes STREAM.
+→ :ABORTED when the app failed in the middle of a reply, else NIL.  After
+:ABORTED a TLS stream must close without a close_notify, so the client sees a
+truncated reply also when the reply ends with the connection (HTTP/1.0).
 LOGGER: the logger name of the log lines.  SCHEME, REMOTE-ADDR, REMOTE-PORT and
 EXTRA (a plist) go into the env.  CONNECTION-ERROR: type specifier of what a
 lost or slow client signals from STREAM; such an error leaves this function.
@@ -34,7 +38,8 @@ is read and with NIL after its reply."
   (let ((link (make-link server stream logger scheme remote-addr remote-port extra
                          connection-error read-timeout-p)))
     (loop while (and (not (funcall stop-p))
-                     (%serve-request link busy)))))
+                     (%serve-request link busy)))
+    (and (link-aborted link) :aborted)))
 
 (defun %refuse (link status reason)
   "STATUS with an empty body and Connection: close; the app is not called.
@@ -121,6 +126,7 @@ the connection (#132); a lost client is noted in EXCHANGE as a peer error."
           (hp:write-response-head stream 100 '())
           (finish-output stream))
         (%respond exchange (srv:server-app server) env)
+        (setf (link-aborted link) (exchange-aborted exchange))
         (values (and (not (exchange-close exchange))
                      (handler-case (%drain-body body)
                        (error (e)

@@ -97,6 +97,10 @@ An app may answer without reading the request body (an early 413, a 404). The ne
 
 A client that asks for it (`Connection: close`, or HTTP/1.0) gets the same close after the reply, streamed or not (#130). `(connection-close-p value)` is true when a `Connection` field value has the `close` option.
 
+An HTTP/1.0 client gets a streamed reply unframed: no `Transfer-Encoding`, the body ends when the connection closes (#138). Woo needs woo 0.12.3 for it.
+
+Over TLS a connection ends with a close_notify, so the client can tell the end from a cut (#137). After a late app error there is none: the client sees a truncation. `check-tls-end` in `tests/raw-client.lisp` runs on Hunchentoot, Woo and async.
+
 Woo answers a request pipelined right after a chunked body from fast-http 0.3.1 on (#36).
 
 ## Query string
@@ -251,6 +255,10 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-backend-hunchentoot` 0.10.1: over TLS, `:read-timeout` ends silent clients and slow handshakes, 408 for a stopped body, `stop` ends idle workers (#140, security).
+- `http-server-backend-async` 0.4.1: over TLS, 408 for a stopped body (#141); no close_notify after a late app error (#137).
+- `http-server-backend-woo` 0.10.1: needs woo 0.12.3: close_notify at the end of a TLS connection (#137), no chunks for an HTTP/1.0 client (#138).
+- `http-server-http1` 0.2.1: `serve-connection` returns `:aborted` after a late app error (#137).
 - `http-server-protocol` 0.14.0: `connection-close-p` (#130), `request-body-timeout` and `make-request-body-stream` (#132).
 - `http-server-http1` 0.2.0: `:read-timeout-p` on `serve-connection`, 408 for a stopped body (#132); 400 for a bad target or Host, absolute-form replaces Host (#108).
 - `http-server-backend-async` 0.4.0: both of these.

@@ -46,29 +46,6 @@
           (values cert key))
       (error () nil))))
 
-(defun %tls-get (port path)
-  "GET PATH over TLS (no verification), Connection: close.  (values reply
-seconds): the text up to the end of the connection, and how long it took; 5
-seconds without data end it too."
-  (let ((socket (usocket:socket-connect "127.0.0.1" port
-                                        :element-type '(unsigned-byte 8) :timeout 5))
-        (started (get-internal-real-time)))
-    (unwind-protect
-         (let ((tls (cl+ssl:make-ssl-client-stream (usocket:socket-stream socket)
-                                                   :verify nil :hostname "localhost")))
-           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
-                                (get-request path :close t))
-                           tls)
-           (finish-output tls)
-           (values
-            (with-output-to-string (out)
-              ;; Woo closes without a close_notify, which is an error here.
-              (loop for byte = (handler-case (read-byte tls nil)
-                                 (error () nil))
-                    while byte do (write-char (code-char byte) out)))
-            (/ (- (get-internal-real-time) started) internal-time-units-per-second)))
-      (usocket:socket-close socket))))
-
 #-win32
 (progn
   (deftest woo-streaming-ok-ends-with-last-chunk
@@ -122,6 +99,8 @@ seconds without data end it too."
         (testing path (check-connection-close port path)))))
   (deftest woo-client-connection-close-closes
     (%with-woo (port) (check-client-close port)))
+  (deftest woo-http-1.0-stream-is-not-chunked
+    (%with-woo (port) (check-http-1.0-stream port)))
   (deftest woo-server-name-and-port
     (%with-woo (port) (check-server-name port)))
   ;; #57: fast-http refuses these already; kept as a regression check.
@@ -170,10 +149,10 @@ seconds without data end it too."
               (unwind-protect
                    (let ((port (srv:server-port server)))
                      (sleep 0.2)
-                     (multiple-value-bind (reply seconds) (%tls-get port "/ok")
+                     (let ((reply (raw-exchange port (get-request "/ok" :close t) :timeout 4 :tls t)))
                        (ok (eql 0 (search "HTTP/1.1 200" reply)) "TLS client gets 200")
                        (ok (search +last-chunk+ reply) "the whole streamed body")
-                       (ok (< seconds 4) "then closed (#130)"))
+                       (check-tls-end port))
                      (ok (not (search "HTTP/1.1 200"
                                       (handler-case
                                           (raw-exchange port (get-request "/ok" :close t)

@@ -16,6 +16,7 @@
   (stream nil)                          ; RAW, or the TLS stream over it
   (thread nil)                          ; the task's thread
   (busy nil)                            ; between a request head and its reply
+  (aborted nil)                         ; the app failed in the middle of a reply
   (extra '()))                          ; env keys of the TLS peer
 
 (defun %accept-loop (server)
@@ -95,18 +96,19 @@
     (setf (connection-stream conn) stream)
     (when ctx
       (setf (connection-extra conn) (%peer-env stream)))
-    (http-server-http1:serve-connection
-     server stream
-     :logger +logger+
-     :scheme (if ctx "https" "http")
-     :remote-addr (%ip-text (io:deadline-stream-peer-host raw))
-     :remote-port (io:deadline-stream-peer-port raw)
-     :extra (connection-extra conn)
-     :connection-error '%connection-error
-     :read-timeout-p
-     (lambda (e) (typep e 'io:io-read-timeout))
-     :stop-p (lambda () (%stopping server))
-     :busy (lambda (busy) (setf (connection-busy conn) busy)))))
+    (setf (connection-aborted conn)
+          (http-server-http1:serve-connection
+           server stream
+           :logger +logger+
+           :scheme (if ctx "https" "http")
+           :remote-addr (%ip-text (io:deadline-stream-peer-host raw))
+           :remote-port (io:deadline-stream-peer-port raw)
+           :extra (connection-extra conn)
+           :connection-error '%connection-error
+           :read-timeout-p
+           (lambda (e) (typep e 'io:io-read-timeout))
+           :stop-p (lambda () (%stopping server))
+           :busy (lambda (busy) (setf (connection-busy conn) busy))))))
 
 (defun %peer-env (tls)
   "Env keys of TLS's client certificate (#42): DER or NIL, and verified."
@@ -126,18 +128,19 @@ the close does not reset a reply the peer has not read yet."
             (read-sequence (make-array n :element-type '(unsigned-byte 8)) raw)))
       (%connection-error () nil))))
 
-(defun %close-quietly (stream)
+(defun %close-quietly (stream &key abort)
   "Close STREAM; a peer already gone is no error here."
-  (handler-case (close stream)
+  (handler-case (close stream :abort abort)
     (%connection-error () nil)))
 
 (defun %close-connection (conn)
-  "Close CONN: close_notify on TLS (best effort), then the socket."
+  "Close CONN: close_notify on TLS (best effort; none after a reply the app
+failed in, #137), then the socket."
   (let ((raw (connection-raw conn))
         (stream (connection-stream conn)))
     (%drop-pending raw)
     (when (and stream (not (eq stream raw)))
-      (%close-quietly stream))
+      (%close-quietly stream :abort (connection-aborted conn)))
     (%close-quietly raw)))
 
 (defun %shutdown (conn)
