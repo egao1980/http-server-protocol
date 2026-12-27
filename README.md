@@ -111,7 +111,7 @@ Woo answers a request pipelined right after a chunked body from fast-http 0.3.1 
 
 `serve` / `backend-make-server` keys, same on every backend:
 
-- `:log` — stream for the server's log lines; `server-log` reads it. NIL: the global `stack-log:*log-backend*` (`*error-output*` unless set), so levels and sinks change at run time. The same log-protocol lines on every backend (#128): app errors at `error`, refused requests (400 / 413 / 431 / 501 …) at `warn` with `status` and `reason`. Each has the peer address and port, method, target, trace id and span id. The logger is the backend's system name.
+- `:log` — stream for the server's log lines; `server-log` reads it. NIL: the global `stack-log:*log-backend*` (`*error-output*` unless set), so levels and sinks change at run time. The same log-protocol lines on every backend (#128): app errors at `error`, refused requests (400 / 413 / 431 / 501 …) at `warn` with `status` and `reason`. Each has the peer address and port, method, target, trace id and span id. An app error's line has the error's type, not its text (0.18.0, below). The logger is the backend's system name.
   - Async also logs a closed connection at `info` and a timeout at `debug`.
   - Hunchentoot's and Woo's own lines go to the same stream (default `*error-output*`, `vom:*log-stream*`); so do http2's (`starting`, `Connected`, `Disconnected`; default `*error-output*`). `http2-server-log` is the same slot as `server-log`.
 - `:backlog` — listen backlog. NIL = backend default: Hunchentoot 50, Woo 128 (also its maximum; larger values are capped), HTTP/2 128 (needs http2 ≥ 2.1.15; older ones listen with 5).
@@ -131,7 +131,7 @@ Woo serves every connection from one libev loop: no per-connection threads, no c
 
 ### Request span (0.13.0, #128)
 
-Each request runs in a telemetry-protocol server span `http.server.request` with `http.request.method`, `url.path` and `http.response.status_code`, so an app's own spans have a parent. It ends as an error for a 5xx and for an app error. A WebSocket tunnel over HTTP/2: until the head. For a backend author:
+Each request runs in a telemetry-protocol server span `http.server.request` with `http.request.method`, `url.path` and `http.response.status_code`, so an app's own spans have a parent. It ends as an error for a 5xx and for an app error. `url.path` is the path without the query (0.18.0). A WebSocket tunnel over HTTP/2: until the head. For a backend author:
 
 | Form | Use |
 |---|---|
@@ -141,6 +141,14 @@ Each request runs in a telemetry-protocol server span `http.server.request` with
 | `(log-refused-request server logger status reason)` | answered without the app |
 | `(log-server-event server level logger message &rest fields)` | any other line |
 
+### The text of an app error (0.18.0, #154)
+
+An error's text can hold a token or content of the request. So the span has `exception.type` only, and the log line `error=<type>`.
+
+- `(setf http-server-protocol:*log-app-error-text* t)` adds the text to the log line as `text=…`: secrets redacted (`telemetry-protocol:redact-text`, with the policy in force or the default one), at most 1000 characters. For development, or when you know what your app's errors say.
+- Use `setf`: server threads do not see a binding around `serve`.
+- `telemetry-protocol:*record-exception-messages*` NIL wins over it. The span never has the text.
+- `target` in the log lines still has the query string.
 ### Trace context (0.17.0, #150)
 
 A client can send `traceparent`, `tracestate` and `baggage` (W3C). By default the server ignores the first two: each request is a trace of its own. Anyone can send them, so trust is a choice:
@@ -284,6 +292,7 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-protocol` 0.18.0: an app error's text stays out of the request span and the log line, on every backend; `*log-app-error-text*` puts it in the log. `url.path` has no query (#154).
 - `http-server-protocol` 0.17.0, `http-server-http1` 0.4.0, `http-server-backend-async` 0.6.0, `http-server-backend-http2` 0.14.0, `http-server-backend-hunchentoot` 0.11.0, `http-server-backend-woo` 0.11.0: `:trust-trace-context` on `serve`, off by default, and `request-baggage` (#150). The request span no longer takes the span around `start` as its parent.
 - `http-server-backend-async` 0.6.0 also needs io-socket 0.18.1: on CCL `localhost` is `127.0.0.1`, on ABCL `0.0.0.0` takes IPv4 only (#148).
 - `http-server-protocol` 0.16.0, `http-server-http1` 0.3.0, `http-server-backend-async` 0.5.0: `request-peer-closed-p` (#147).

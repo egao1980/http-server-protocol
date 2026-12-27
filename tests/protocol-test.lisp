@@ -95,3 +95,60 @@
                   (error () nil))))
       (ok (and text (plusp (length text)))
           (format nil "~(~A~) prints" name)))))
+
+;;; #154: what an app error leaves in the span and the log line.
+
+(define-condition %quoting-error (error)
+  ((text :initarg :text :reader %quoting-error-text))
+  (:report (lambda (c s) (write-string (%quoting-error-text c) s))))
+
+(defun %app-error-traces (text &key late)
+  "→ the log text and the printed span events of an app error that says TEXT."
+  (let* ((log (make-string-output-stream))
+         (stack-telemetry:*telemetry-backend*
+           (stack-telemetry:make-recording-telemetry-backend))
+         (server (make-instance 'srv:http-server :app #'%echo-app :log log)))
+    (srv:with-request-span (:method "GET" :target "/x")
+      (srv:log-app-error server "T" (make-condition '%quoting-error :text text)
+                         :late late))
+    (values (get-output-stream-string log)
+            (prin1-to-string
+             (mapcan (lambda (span)
+                       (mapcar #'stack-telemetry:telemetry-event-attributes
+                               (stack-telemetry:telemetry-span-events span)))
+                     (stack-telemetry:recorded-spans
+                      stack-telemetry:*telemetry-backend*))))))
+
+(deftest-parametrize app-error-text-is-off-by-default
+    ((late) (nil) (t))
+  (multiple-value-bind (log events) (%app-error-traces "id s3cr3t-arg" :late late)
+    (ok (search "%QUOTING-ERROR" log) "the type is in the log")
+    (ok (search "%QUOTING-ERROR" events) "and in the span")
+    (ng (search "s3cr3t-arg" log))
+    (ng (search "s3cr3t-arg" events))))
+
+(deftest app-error-text-can-be-logged
+  (let ((srv:*log-app-error-text* t))
+    (multiple-value-bind (log events)
+        (%app-error-traces "cannot open x, password=hunter2")
+      (ok (search "cannot open x" log) "the text")
+      (ng (search "hunter2" log) "redacted")
+      (ng (search "cannot open x" events) "the span never has it"))
+    (ok (< (length (%app-error-traces (make-string 100000 :initial-element #\x))) 2000)
+        "capped")
+    (let ((stack-telemetry:*record-exception-messages* nil))
+      (ng (search "cannot open x" (%app-error-traces "cannot open x"))
+          "*record-exception-messages* NIL wins"))))
+
+(deftest a-trust-function-error-is-logged-by-type
+  (let* ((log (make-string-output-stream))
+         (server (make-instance 'srv:http-server :app #'%echo-app :log log)))
+    (setf (srv:server-trust-trace-context server)
+          (lambda (request) (error "bad ~A" (getf request :request-uri))))
+    (srv:with-request-span (:method "GET" :target "/s3cr3t-target" :server server
+                            :headers (make-hash-table :test 'equal))
+      nil)
+    (let ((line (get-output-stream-string log)))
+      (ok (search "trust-trace-context failed" line))
+      (ok (search "SIMPLE-ERROR" line))
+      (ng (search "bad /s3cr3t-target" line)))))

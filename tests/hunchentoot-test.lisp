@@ -24,7 +24,7 @@
     (check-late-abort port "/late")
     (sleep 0.1)
     (let ((logged (get-output-stream-string log)))
-      (ok (= 1 (count-of "boom after the head" logged)) "error logged once")
+      (ok (= 1 (count-of "after the response head" logged)) "error logged once")
       (ok (not (search "is not of type" logged)) "no write-to-NIL noise"))))
 
 (deftest late-bad-chunk-aborts-connection
@@ -52,7 +52,7 @@
     (check-early-500 port "/bad-list")
     (sleep 0.1)
     ;; not "42" alone: the log timestamp may hold it (#40)
-    (ok (= 1 (count-of "is not of type" (get-output-stream-string log))) "error logged once")))
+    (ok (= 1 (count-of "app error" (get-output-stream-string log))) "error logged once")))
 
 (deftest empty-503-keeps-empty-body
   (%with-streaming-server (port log)
@@ -152,7 +152,7 @@
              (check-early-500 (srv:server-port s) "/early")
              (sleep 0.1))
         (srv:stop s)))
-    (ok (search "boom before the head" (get-output-stream-string log))
+    (ok (search "app error" (get-output-stream-string log))
         "app error in the :log stream")))
 
 ;;; #75: port 0 lets the OS choose; SERVER-PORT is the bound port.

@@ -171,9 +171,17 @@ a function that returns the recorded http.server.request spans."
   (loop for (k v) on (stack-telemetry:telemetry-span-attributes span) by #'cddr
         when (equal k key) return v))
 
+(defun %span-text (span)
+  "The attributes of SPAN and of its events, printed."
+  (prin1-to-string
+   (cons (stack-telemetry:telemetry-span-attributes span)
+         (mapcar #'stack-telemetry:telemetry-event-attributes
+                 (stack-telemetry:telemetry-span-events span)))))
+
 (defun check-request-log (get text-fn logger)
   "#128: one span per request, its ids in the app and in the log line of an app
-error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
+error.  #154: neither has the error's text.  GET sends one GET request for a path,
+TEXT-FN hands out new log text."
   (call-recording-spans
    (lambda (spans)
      (flet ((span (path)
@@ -191,6 +199,10 @@ error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
          (rove:ok (eq :ok (stack-telemetry:telemetry-span-status span)))
          (rove:ok (equal *seen-trace-id* (stack-telemetry:telemetry-span-trace-id span))
                   "the app runs inside it"))
+       (funcall get "/ok?key=s3cr3t-query")
+       (let ((span (span "/ok")))
+         (rove:ok span "url.path is the path")
+         (rove:ng (and span (search "s3cr3t-query" (%span-text span))) "without the query"))
        (loop for (path status message) in '(("/early" 500 "app error")
                                             ("/late" 200 "after the response head"))
              do (funcall text-fn)
@@ -203,8 +215,12 @@ error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
                   (rove:ok (= 1 (count-of "app error" text)) text)
                   (dolist (part (list message id logger "method=GET"
                                       (format nil "target=~A" path)
-                                      "peer-addr=127.0.0.1"))
-                    (rove:ok (search part text) (format nil "~A in ~A" part text)))))))))
+                                      "peer-addr=127.0.0.1"
+                                      "SIMPLE-ERROR"))
+                    (rove:ok (search part text) (format nil "~A in ~A" part text)))
+                  (rove:ok (search "exception.type" (%span-text span)))
+                  (rove:ng (search "boom" (%span-text span)) "no error text in the span")
+                  (rove:ng (search "boom" text) "nor in the log")))))))
 
 (defun check-trace-context (server get)
   "#150: SERVER continues a client's trace only when told to; the app gets the

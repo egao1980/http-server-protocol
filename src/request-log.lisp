@@ -11,6 +11,9 @@
 
 (defvar *%request* nil "The request this thread answers, inside WITH-REQUEST-SPAN.")
 
+(defun %condition-type (condition)
+  (prin1-to-string (type-of condition)))
+
 (defun %trusted-trace-context (server target remote-addr headers)
   "The TRACE-CONTEXT in the request's headers when SERVER trusts the request with
 it, else NIL.  HEADERS is a function of no arguments that returns them."
@@ -24,7 +27,7 @@ it, else NIL.  HEADERS is a function of no arguments that returns them."
                     (error (e)
                       (log-server-event server :warn "HTTP-SERVER-PROTOCOL"
                                         "trust-trace-context failed; trace context ignored"
-                                               :error (princ-to-string e))
+                                               :error (%condition-type e))
                       nil)))
           (values (stack-telemetry:extract-trace-context headers)))))))
 
@@ -34,7 +37,8 @@ it, else NIL.  HEADERS is a function of no arguments that returns them."
                               :parent (or (%trusted-trace-context server target (or remote-addr peer-addr) headers)
                                           :none)
                               :attributes (list "http.request.method" method
-                                                "url.path" target))
+                                                ;; no query: it can hold a token (#154)
+                                                "url.path" (subseq target 0 (position #\? target))))
     (let ((*%request* (%make-request (stack-telemetry:current-span)))
           (stack-log:*log-context*
             (append stack-log:*log-context*
@@ -99,18 +103,41 @@ SERVER may be NIL."
               (stack-log:log-record level logger message fields))))
         (stack-log:log-record level logger message fields))))
 
+(defvar *log-app-error-text* nil
+  "True: the line of an app error has the error's text, secrets redacted and at most
+1000 characters of it.  NIL (default): its type only, since the text can hold a
+token or content of the request (#154).  The span never has the text.  NIL in
+STACK-TELEMETRY:*RECORD-EXCEPTION-MESSAGES* wins.  Server threads see the global
+value: SETF it, a binding around SERVE is not enough.")
+
+(defparameter +max-error-text+ 1000
+  "Characters of an app error's text that *LOG-APP-ERROR-TEXT* lets into the log.")
+
+(defun %app-error-text (condition)
+  "The text of CONDITION for the log, redacted, then cut; NIL when it stays out."
+  (when (and *log-app-error-text* stack-telemetry:*record-exception-messages*)
+    (let ((text (stack-telemetry:redact-text
+                 (or stack-telemetry:*redaction-policy*
+                     (stack-telemetry:make-default-redaction-policy))
+                 (princ-to-string condition))))
+      (subseq text 0 (min (length text) +max-error-text+)))))
+
 (defun log-app-error (server logger condition &key late)
-  "The line for an app error.  LATE: the response head was already out, so the
-backend aborts the response."
+  "The line for an app error, with the type of CONDITION; its text is there only when
+*LOG-APP-ERROR-TEXT* says so, and never in the span.  LATE: the response head was
+already out, so the backend aborts the response."
   (when *%request*
     (setf (%request-failed *%request*) t)
-    (stack-telemetry:record-span-exception stack-telemetry:*telemetry-backend*
-                                           (%request-span *%request*) condition))
-  (log-server-event server :error logger
-                    (if late
-                        "app error after the response head; response aborted"
-                        "app error")
-                    :error (princ-to-string condition)))
+    (let ((stack-telemetry:*record-exception-messages* nil))
+      (stack-telemetry:record-span-exception stack-telemetry:*telemetry-backend*
+                                             (%request-span *%request*) condition)))
+  (let ((text (%app-error-text condition)))
+    (apply #'log-server-event server :error logger
+           (if late
+               "app error after the response head; response aborted"
+               "app error")
+                                     :error (%condition-type condition)
+           (and text (list :text text)))))
 
 (defun log-refused-request (server logger status reason)
   "The line for a request the backend answers itself, with STATUS, because of

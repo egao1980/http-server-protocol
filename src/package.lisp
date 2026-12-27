@@ -133,6 +133,7 @@
            #:log-server-event
            #:log-app-error
            #:log-refused-request
-           #:request-peer-closed-p))
+           #:request-peer-closed-p
+           #:*log-app-error-text*))
 
 (in-package #:http-server-protocol)
