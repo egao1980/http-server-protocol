@@ -14,6 +14,8 @@
                       :reader backend-ssl-client-verify)
    (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
                            :reader backend-max-request-body-bytes)
+   (max-concurrent-streams :initarg :max-concurrent-streams :initform 100
+                           :reader backend-max-concurrent-streams)
    (read-timeout :initarg :read-timeout :initform nil :reader backend-read-timeout)
    (write-timeout :initarg :write-timeout :initform 20 :reader backend-write-timeout))
   (:documentation "SSL-CLIENT-CA: PEM file of the CAs a TLS client certificate must
@@ -21,6 +23,8 @@ come from.  SSL-CLIENT-VERIFY: :REQUIRED (the default with a CA; a handshake
 without one fails) or :OPTIONAL (asked for and verified when sent).
 MAX-REQUEST-BODY-BYTES: request body octets a stream may send; past it the
 stream gets 413 and RST_STREAM and the app does not run (#58).  NIL: no limit.
+MAX-CONCURRENT-STREAMS: open requests per connection; one more gets RST_STREAM
+REFUSED_STREAM (#167).  NIL: no limit.
 READ-TIMEOUT: seconds a client may stay silent in the middle of a request body
 (#62).  NIL: no limit."))
 
@@ -31,6 +35,8 @@ READ-TIMEOUT: seconds a client may stay silent in the middle of a request body
    (ssl-client-verify :initarg :ssl-client-verify :initform nil :reader %ssl-client-verify)
    (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
                            :reader %max-request-body-bytes)
+   (max-concurrent-streams :initarg :max-concurrent-streams :initform nil
+                           :reader %max-concurrent-streams)
    (read-timeout :initarg :read-timeout :initform nil :reader %read-timeout)
    (write-timeout :initarg :write-timeout :initform nil :reader %write-timeout)
    (writes :initform '() :accessor %writes
@@ -64,15 +70,18 @@ repeats. Pseudo-headers are handled separately. Treat the pairs as read-only."
                                     (ssl-client-verify (and ssl-client-ca :required))
                                     (max-request-body-bytes
                                      http-server-protocol:*max-request-body-bytes*)
+                                    (max-concurrent-streams 100)
                                     (read-timeout 20) (write-timeout 20))
   "SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS (see HTTP2-SERVER-BACKEND).
 MAX-REQUEST-BODY-BYTES: body limit per stream (default
 HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none.
+MAX-CONCURRENT-STREAMS: open requests per connection, NIL for no limit.
 READ-TIMEOUT: seconds without data in the middle of a request body, NIL for no
 limit.  WRITE-TIMEOUT: seconds a client may take for one 16 KiB piece of a reply
 before its connection is closed, NIL for no limit."
   (check-type ssl-client-verify (member nil :optional :required))
   (check-type max-request-body-bytes (or null (integer 0)))
+  (check-type max-concurrent-streams (or null (integer 1 #x7fffffff)))
   (check-type read-timeout (or null (real (0))))
   (check-type write-timeout (or null (real (0))))
   (when (and ssl-client-verify (null ssl-client-ca))
@@ -82,6 +91,7 @@ before its connection is closed, NIL for no limit."
                  :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
                  :ssl-client-verify ssl-client-verify
                  :max-request-body-bytes max-request-body-bytes
+                 :max-concurrent-streams max-concurrent-streams
                  :read-timeout read-timeout
                  :write-timeout write-timeout))
 
@@ -719,6 +729,7 @@ time: a request read while the app waits for a window comes after it returns."
                  (backend-read-timeout backend)
                  :write-timeout
                  (backend-write-timeout backend)
+                 :max-concurrent-streams (backend-max-concurrent-streams backend)
                  :max-request-body-bytes (backend-max-request-body-bytes backend)))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))
@@ -746,6 +757,7 @@ time: a request read while the app waits for a window comes after it returns."
                     :connection-args
                     (list :app (http-server-protocol:server-app server)
                           :server server
+                          :max-concurrent-streams (%max-concurrent-streams server)
                           :stream-class 'http2-connect-stream))))
     (if (http2-server-ssl-cert server)
         (apply #'make-instance 'http2-stack-dispatcher

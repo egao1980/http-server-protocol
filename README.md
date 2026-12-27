@@ -129,6 +129,8 @@ Worker cap. Hunchentoot runs one thread per connection. Over `max-thread-count` 
 
 Woo serves every connection from one libev loop: no per-connection threads, no cap. HTTP/2 runs one thread per connection with no cap.
 
+`(make-http2-server-backend :max-concurrent-streams 100)` (0.16.0, #167; the default; NIL: none) limits the open requests of one HTTP/2 connection. One more gets `RST_STREAM REFUSED_STREAM`, which a client may send again.
+
 ### Request span (0.13.0, #128)
 
 Each request runs in a telemetry-protocol server span `http.server.request` with `http.request.method`, `url.path` and `http.response.status_code`, so an app's own spans have a parent. It ends as an error for a 5xx and for an app error. `url.path` is the path without the query (0.18.0), and so is `target` in the log lines (0.19.0, #156): a query can hold a token. To log the query, log `:query-string` in your app. A WebSocket tunnel over HTTP/2: until the head. For a backend author:
@@ -310,6 +312,10 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 ## Changes
 
 - `http-server-backend-http2` 0.16.0: a reply waits for the client's flow-control window (#157). Over 1 MiB it failed for a client with the default window, and a client that never opened its window held it without limit. Needs http2 2.2.9.
+- `http-server-backend-http2` 0.16.0 also: `:max-concurrent-streams`, 100 by default (#167, security). A client's `RST_STREAM` with a code other than `CANCEL` no longer ends the connection's thread (#165, security). A port in use signals `http-server-bind-error` (#161).
+- `http-server-http1` 0.4.1, `http-server-backend-async` 0.7.1, `http-server-backend-http2` 0.16.0, `http-server-backend-hunchentoot` 0.12.1, `http-server-backend-woo` 0.11.1: a 1xx, 204 or 304 has no body, even when the app gives one, and no `Content-Length` of the server's own; a 304 keeps the app's (#160). Woo itself still writes `Content-Length: 0` on a 204 (#168).
+- The same versions of async, HTTP/2 (cleartext listener) and Hunchentoot: a 408 or 400 for a bad request body is one `warn` line, "request refused" (#163). On Hunchentoot a malformed chunk is a 400 (`request-body-error` where the app reads); it was a 500 and an app error (#162).
+- `http-server-backend-woo` 0.11.1: an error that ends the event loop is an `error` line in the server's log, "loop exited"; it was a Lisp warning (#164).
 - `http-server-backend-async` 0.7.0, `http-server-backend-hunchentoot` 0.12.0, `http-server-backend-http2` 0.15.0: `:write-timeout`, 20 s by default (#153, security). Before, a client that stopped reading held a Hunchentoot or HTTP/2 thread without limit; async used its read timeout and logged nothing.
 - `http-server-backend-hunchentoot` 0.12.0 also: on CCL `localhost` is `127.0.0.1`; on ABCL `0.0.0.0` takes IPv4 only, and a request with bad framing gets its 400 (#151). Cleartext connections run on io-socket streams on every Lisp.
 - `http-server-protocol` 0.19.0, `http-server-backend-http2` 0.14.1: **`target` in the log lines no longer has the query string**, on every backend and in the app's own lines during a request; it is dropped, not masked. An app that needs the query in its log writes `:query-string` itself. `target-path` is exported for backend authors. `:request-uri`, for the app and for a `:trust-trace-context` function, is unchanged (#156).

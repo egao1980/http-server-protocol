@@ -35,13 +35,15 @@ the replies that ended, in order."
                     (and until (funcall until (reduce #'+ sizes :key #'cdr)))))
     (values sizes (reverse ended))))
 
-(defun %call-with-window-server (function app &rest args &key tls (write-timeout 10))
+(defun %call-with-window-server (function app &key tls (write-timeout 10)
+                                                (max-concurrent-streams 100))
   "Call FUNCTION with the port of a server of APP and a function that gives its log."
-  (declare (ignore args))
   (let* ((log (make-string-output-stream))
          (server (apply #'http-server-protocol:serve app
                         :host "127.0.0.1" :port 0 :log log
-                        :backend (make-http2-server-backend :write-timeout write-timeout)
+                        :backend (make-http2-server-backend
+                                  :write-timeout write-timeout
+                                  :max-concurrent-streams max-concurrent-streams)
                         (when tls
                           (list :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key"))))))
     (unwind-protect
@@ -127,6 +129,34 @@ the replies that ended, in order."
                    (ok (equal '((3 . 65536)) (%read-replies stream))
                        "the next request is answered"))))
      (%pieces 1))))
+
+(deftest h2-stream-limit
+  ;; #167: one open request more than the limit is refused; the others go on.
+  (let ((post (concatenate '(vector (unsigned-byte 8)) (vector #x83 #x86)
+                           (%hpack-literal 4 "/echo") (%hpack-literal 1 "localhost"))))
+    (%call-with-window-server
+     (lambda (port log)
+       (declare (ignore log))
+       (%h2c-raw port
+                 (lambda (stream)
+                   (write-sequence (%h2-frame 1 #x04 1 post) stream)
+                   (write-sequence (%h2-frame 1 #x04 3 post) stream)
+                   (%request stream 5 "/")
+                   (ok (equalp '(5 #(0 0 0 7))
+                               (loop for (type nil id payload) = (%read-h2-frame stream)
+                                     while type
+                                     when (= type 3) return (list id payload)))
+                       "REFUSED_STREAM")
+                   (write-sequence (%h2-frame 0 #x01 1 #(1)) stream)
+                   (write-sequence (%h2-frame 0 #x01 3 #(1)) stream)
+                   (finish-output stream)
+                   (ok (equal '(1 3) (nth-value 1 (%read-replies stream :streams 2)))
+                       "both are answered")
+                   (%request stream 7 "/")
+                   (ok (equal '((7 . 65536)) (%read-replies stream))
+                       "their places are free again"))))
+     (%pieces 1) :max-concurrent-streams 2))
+  (ok (signals (make-http2-server-backend :max-concurrent-streams 0) 'type-error)))
 
 (deftest h2-request-while-another-waits
   ;; It is answered after the reply that waits, not inside it.
