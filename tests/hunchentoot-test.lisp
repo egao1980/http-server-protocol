@@ -120,6 +120,7 @@
     (check-request-log (lambda (path) (raw-exchange port (get-request path :close t)))
                        (lambda () (get-output-stream-string log))
                        "HTTP-SERVER-BACKEND-HUNCHENTOOT")
+    (check-refused-query port (lambda () (get-output-stream-string log)))
     (raw-exchange port (get-request "/method" :close t :method "get"))
     (let ((text (wait-for-text (lambda () (get-output-stream-string log)) "status=501")))
       (ok (search "request refused" text) text))))

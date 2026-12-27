@@ -61,7 +61,7 @@ which the connection ran the app and read nothing does not count."
        (http2-connect-server connection) :warn +logger+
        "request body stalled; stream reset"
        :method (%method-string (http2/core:get-method stream))
-       :target (http2/core:get-path stream))
+       :target (http-server-protocol:target-path (http2/core:get-path stream)))
       (http2/core:write-rst-stream-frame stream http2/core:+cancel+)
       (http2/core:flush-http2-data connection)
       (http2/core:close-http2-stream stream :reset))))

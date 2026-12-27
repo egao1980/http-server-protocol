@@ -257,6 +257,33 @@ and a host field for each of HOSTS."
                  "nothing is kept"))
         (http-server-protocol:stop server)))))
 
+(deftest h2-stalled-body-is-logged-without-the-query
+  ;; #156: the line for a stalled stream names its target itself.
+  (let* ((log (make-string-output-stream))
+         (server (http-server-protocol:serve
+                  #'http-server-protocol/tests/raw:contract-app
+                  :host "127.0.0.1" :port 0 :log log
+                  :backend (make-http2-server-backend :read-timeout 0.4)))
+         (post (concatenate '(vector (unsigned-byte 8)) (vector #x83 #x86)
+                            (%hpack-literal 4 "/echo?key=s3cr3t-query")
+                            (%hpack-literal 1 "localhost"))))
+    (unwind-protect
+         (progn
+           (%h2c-raw (http-server-protocol:server-port server)
+                     (lambda (stream)
+                       (flet ((frame (&rest args)
+                                (write-sequence (apply #'%h2-frame args) stream)
+                                (force-output stream)))
+                         (frame 1 #x04 1 post)
+                         (frame 1 #x04 3 post)
+                         (loop repeat 6
+                               do (sleep 0.15) (frame 0 0 3 #(1))))))
+           (let ((text (http-server-protocol/tests/raw:wait-for-text
+                        (lambda () (get-output-stream-string log)) "stream reset")))
+             (ok (search "target=/echo" text) text)
+             (ng (search "s3cr3t" text) text)))
+      (http-server-protocol:stop server))))
+
 (deftest h2c-listener-body-timeout-is-408
   (let* ((log (make-string-output-stream))
          (server (http-server-protocol:serve

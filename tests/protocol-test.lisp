@@ -140,6 +140,23 @@
       (ng (search "cannot open x" (%app-error-traces "cannot open x"))
           "*record-exception-messages* NIL wins"))))
 
+(deftest target-path-drops-the-query
+  (ok (equal "/a" (srv:target-path "/a")))
+  (ok (equal "/a" (srv:target-path "/a?b=1?c")))
+  (ok (equal "http://x/a" (srv:target-path "http://x/a?b")))
+  (ok (equal "" (srv:target-path "?b")))
+  (ok (null (srv:target-path nil))))
+
+(deftest a-trust-function-gets-the-whole-target
+  (let ((server (make-instance 'srv:http-server :app #'%echo-app))
+        (seen nil))
+    (setf (srv:server-trust-trace-context server)
+          (lambda (request) (setf seen (getf request :request-uri)) nil))
+    (srv:with-request-span (:method "GET" :target "/a?b=1" :server server
+                            :headers (make-hash-table :test 'equal))
+      nil)
+    (ok (equal "/a?b=1" seen))))
+
 (deftest a-trust-function-error-is-logged-by-type
   (let* ((log (make-string-output-stream))
          (server (make-instance 'srv:http-server :app #'%echo-app :log log)))

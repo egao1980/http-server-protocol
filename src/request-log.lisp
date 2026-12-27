@@ -31,6 +31,11 @@ it, else NIL.  HEADERS is a function of no arguments that returns them."
                       nil)))
           (values (stack-telemetry:extract-trace-context headers)))))))
 
+(defun target-path (target)
+  "TARGET, a request target or NIL, without its query string: what a log line or a
+span may hold, as a token can be in the query (#154, #156)."
+  (and target (subseq target 0 (position #\? target))))
+
 (defun %call-with-request-span (thunk method target peer-addr peer-port server remote-addr headers)
   (stack-telemetry:with-span ("http.server.request"
                               :kind :server
@@ -38,12 +43,12 @@ it, else NIL.  HEADERS is a function of no arguments that returns them."
                                           :none)
                               :attributes (list "http.request.method" method
                                                 ;; no query: it can hold a token (#154)
-                                                "url.path" (subseq target 0 (position #\? target))))
+                                                "url.path" (target-path target)))
     (let ((*%request* (%make-request (stack-telemetry:current-span)))
           (stack-log:*log-context*
             (append stack-log:*log-context*
                     (and peer-addr (list :peer-addr peer-addr :peer-port peer-port))
-                    (list :method method :target target
+                    (list :method method :target (target-path target)
                           :trace-id (stack-telemetry:current-trace-id)
                           :span-id (stack-telemetry:current-span-id))))
           (returned nil))
@@ -64,8 +69,9 @@ it, else NIL.  HEADERS is a function of no arguments that returns them."
                                 server remote-addr headers)
                              &body body)
   "Run BODY, which answers one request, inside a telemetry-protocol server span
-`http.server.request`.  METHOD and TARGET (strings), PEER-ADDR and PEER-PORT
-when given, and the trace and span ids are in the log-protocol context of BODY.
+`http.server.request`.  METHOD and TARGET (strings; the TARGET-PATH of the
+second), PEER-ADDR and PEER-PORT when given, and the trace and span ids are in
+the log-protocol context of BODY.
 Returns BODY's values.  The span has the status of NOTE-RESPONSE-STATUS; it
 ends as an error for a 5xx and after LOG-APP-ERROR.
 
