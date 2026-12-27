@@ -84,7 +84,8 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
         ;; The reader first: one still in its read would go on with the next
         ;; connection that gets the descriptor (#148).
         (when sock
-          (ignore-errors (usocket:socket-shutdown sock :io))
+          ;; :INPUT only: after :IO, Linux leaves a server that writes into a full window waiting
+          (ignore-errors (usocket:socket-shutdown sock :input))
           (when reader
             (ignore-errors (stack-concurrency:join-thread reader :timeout 5))))
         (ignore-errors (if tls
