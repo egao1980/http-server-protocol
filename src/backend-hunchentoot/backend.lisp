@@ -631,7 +631,8 @@ connection (#132).  The rest of the body is given up, not waited for."
 
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
-  (let ((problem (%framing-problem (hunchentoot:headers-in request))))
+  (let ((other-case-p (%other-case-method-p request)) ; first: it ends the recording (#151)
+        (problem (%framing-problem (hunchentoot:headers-in request))))
     ;; No Server header naming the software (#111): Hunchentoot adds
     ;; "Hunchentoot <version>" unless :SERVER is set to NIL.  The app's
     ;; own :SERVER still goes out.
@@ -639,7 +640,7 @@ connection (#132).  The rest of the body is given up, not waited for."
     (when problem
       (return-from hunchentoot:acceptor-dispatch-request
         (%refuse acceptor hunchentoot:+http-bad-request+ "Bad Request" problem)))
-    (when (%other-case-method-p request)
+    (when other-case-p
       (return-from hunchentoot:acceptor-dispatch-request
         (%refuse acceptor hunchentoot:+http-not-implemented+ "Not Implemented"
                  "unknown method"))))
@@ -842,6 +843,27 @@ app's own: the head says what GET would send (#107, RFC 9110 9.3.2)."
                                :reuseaddress nil
                                :backlog (hunchentoot:acceptor-listen-backlog acceptor)
                                :element-type '(unsigned-byte 8)))
+  (values))
+
+;;; The address asked for (#151).  usocket's CCL listener takes localhost as
+;;; ::1, its ABCL one takes 0.0.0.0 as :: and with it IPv6 connections;
+;;; io-socket's binds the name's first address, in that address's own family.
+#+(and (or ccl abcl) (not (or windows win32)))
+(defmethod hunchentoot:start-listening ((acceptor stack-acceptor-mixin))
+  (when (hunchentoot::acceptor-listen-socket acceptor)
+    (error "acceptor ~A is already listening" acceptor))
+  (let ((socket (io:socket-listener-socket
+                 (io:socket-listen (or (hunchentoot:acceptor-address acceptor) "0.0.0.0")
+                                   (hunchentoot:acceptor-port acceptor)
+                                   :backlog (hunchentoot:acceptor-listen-backlog
+                                             acceptor)))))
+    ;; usocket waits and accepts on the channel's blocking java.net.ServerSocket.
+    #+abcl
+    (let ((channel (usocket:socket socket)))
+      (java:jcall "configureBlocking" channel java:+true+)
+      (setf socket (usocket:make-stream-server-socket
+                    (java:jcall "socket" channel) :element-type '(unsigned-byte 8))))
+    (setf (hunchentoot::acceptor-listen-socket acceptor) socket))
   (values))
 
 (defmethod backend-make-server ((backend hunchentoot-backend)
