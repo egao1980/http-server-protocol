@@ -113,6 +113,21 @@ the replies that ended, in order."
        (ok (zerop (http-server-protocol/tests/raw:count-of "app error" (funcall log)))))
      (%pieces 2 :stream (lambda () (setf left (1+ (or left 0))))))))
 
+(deftest h2-stream-error-closes-the-stream-only
+  ;; #165: RST_STREAM with any code, or a WINDOW_UPDATE of 0, in a request.
+  (dolist (frame (list (%h2-frame 3 0 1 #(0 0 0 2)) (%h2-frame 3 0 1 #(0 0 0 0))
+                       (%h2-frame 8 0 1 #(0 0 0 0))))
+    (%call-with-window-server
+     (lambda (port log)
+       (declare (ignore log))
+       (%h2c-raw port
+                 (lambda (stream)
+                   (write-sequence (%h2-frame 1 #x04 1 (%h2c-get-headers "/")) stream)
+                   (%request stream 3 "/" frame)
+                   (ok (equal '((3 . 65536)) (%read-replies stream))
+                       "the next request is answered"))))
+     (%pieces 1))))
+
 (deftest h2-request-while-another-waits
   ;; It is answered after the reply that waits, not inside it.
   (let ((running 0) (nested nil) (pieces (%pieces 2)))
