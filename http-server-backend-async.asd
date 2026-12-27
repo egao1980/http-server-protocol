@@ -1,12 +1,12 @@
 (defsystem "http-server-backend-async"
-  :version "0.4.1"
+  :version "0.5.0"
   :description "http-server-protocol backend: HTTP/1.1 on io-socket and event-backend-libuv"
   :author "Nikolai Matiushev"
   :license "MIT"
   ;; Contract (#49): see the README section "Async backend (#49, contract)".
   ;; The HTTP/1.1 wire codec comes from http-protocol (http-protocol#108).
-  :depends-on ((:version "http-server-protocol" "0.14.0")
-               (:version "http-server-http1" "0.2.1")
+  :depends-on ((:version "http-server-protocol" "0.16.0")
+               (:version "http-server-http1" "0.3.0")
                (:version "io-socket" "0.17.0")
                "io-socket/tls"
                (:version "ip-protocol" "0.3.0")

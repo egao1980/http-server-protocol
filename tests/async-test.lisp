@@ -11,19 +11,23 @@
 (defvar *log* nil "The server's :log stream during a test.")
 
 (defmacro %with-async ((port &rest serve-args) &body body)
-  ;; SERVE-ARGS first: the leftmost of two equal keywords counts.
-  `(let ((server nil))
-     (setf *log* (make-string-output-stream))
-     (unwind-protect
-          (let ((,port (progn
-                         (setf server (srv:serve #'contract-app
-                                                 ,@serve-args
-                                                 :host "127.0.0.1" :port 0
-                                                 :log *log*
-                                                 :backend (async:make-async-backend)))
-                         (srv:server-port server))))
-            ,@body)
-       (when server (srv:stop server)))))
+  ;; SERVE-ARGS first: the leftmost of two equal keywords counts.  :APP: the app
+  ;; in place of the contract's.
+  (let* ((app (getf serve-args :app '#'contract-app))
+         (serve-args (loop for (key value) on serve-args by #'cddr
+                           unless (eq key :app) append (list key value))))
+    `(let ((server nil))
+       (setf *log* (make-string-output-stream))
+       (unwind-protect
+            (let ((,port (progn
+                           (setf server (srv:serve ,app
+                                                   ,@serve-args
+                                                   :host "127.0.0.1" :port 0
+                                                   :log *log*
+                                                   :backend (async:make-async-backend)))
+                           (srv:server-port server))))
+              ,@body)
+         (when server (srv:stop server))))))
 
 (defun %logged () (get-output-stream-string *log*))
 
@@ -303,6 +307,77 @@
            (ok (search "connection closed" text) text)
            (ok (zerop (count-of "after the response head" text)) text))
       (srv:stop server))))
+
+;;; #147: the app asks whether its client hung up.
+
+(defun %asking-app (answers &key (seconds 5) closed)
+  "An app that asks REQUEST-PEER-CLOSED-P every 20 ms, for SECONDS at most or
+until it is true, and pushes both values of the last answer on (car ANSWERS).
+CLOSED, a list, gets the env's reader for a call after the reply."
+  (lambda (env)
+    (when closed (setf (car closed) env))
+    (let ((end (+ (get-internal-real-time) (round (* seconds internal-time-units-per-second))))
+          (answer nil))
+      (loop
+        (setf answer (multiple-value-list (srv:request-peer-closed-p env)))
+        (when (or (first answer) (> (get-internal-real-time) end)) (return))
+        (sleep 0.02))
+      (push answer (car answers))
+      '(200 (:content-type "text/plain") ("asked")))))
+
+(defun %hang-up (port &key tls (wait 0.1))
+  "Send a GET to PORT and close the connection WAIT seconds later, reply unread."
+  (let ((socket (usocket:socket-connect "127.0.0.1" port
+                                        :element-type '(unsigned-byte 8) :timeout 5)))
+    (unwind-protect
+         (let ((stream (if tls
+                           (cl+ssl:make-ssl-client-stream (usocket:socket-stream socket)
+                                                          :verify nil :hostname "localhost")
+                           (usocket:socket-stream socket))))
+           (write-sequence (map '(vector (unsigned-byte 8)) #'char-code (get-request "/"))
+                           stream)
+           (force-output stream)
+           (sleep wait))
+      (usocket:socket-close socket))))
+
+(defun %wait-for-answer (answers)
+  (loop repeat 300 until (car answers) do (sleep 0.02))
+  (car answers))
+
+(deftest async-app-sees-that-its-client-hung-up
+  (dolist (tls '(nil t))
+    (testing (if tls "TLS" "cleartext")
+      (let ((answers (list nil)))
+        (flet ((run (port)
+                 (%hang-up port :tls tls)
+                 (ok (equal '((t t)) (%wait-for-answer answers)))))
+          (if tls
+              (%with-async (port :app (%asking-app answers)
+                                 :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key"))
+                (run port))
+              (%with-async (port :app (%asking-app answers)) (run port))))))))
+
+(deftest async-a-client-that-waits-has-not-hung-up
+  (testing "cleartext, a second request already sent"
+    (let* ((answers (list nil))
+           (last (list nil)))
+      (%with-async (port :app (%asking-app answers :seconds 0.2 :closed last))
+        (let ((reply (raw-exchange port (concatenate 'string (get-request "/")
+                                                     (get-request "/" :close t)))))
+          (ok (= 2 (count-of "asked" reply)) "both requests are answered")
+          (ok (equal '((nil t) (nil t)) (car answers)))
+          (ok (equal '(nil t) (multiple-value-list (srv:request-peer-closed-p (car last))))
+              "after the reply the answer stays NIL")))))
+  (testing "TLS"
+    (let ((answers (list nil)))
+      (%with-async (port :app (%asking-app answers :seconds 0.2)
+                         :ssl-cert (%pki "server.crt") :ssl-key (%pki "server.key"))
+        (ok (string= "HTTP/1.1 200" (%tls-status-line port "/")))
+        (ok (equal '((nil t)) (car answers)))))))
+
+(deftest an-env-without-the-reader-is-not-known
+  (ok (equal '(nil nil) (multiple-value-list
+                         (srv:request-peer-closed-p '(:request-method :get))))))
 
 (deftest async-bind-failure-signals
   (let ((first (srv:serve #'contract-app :host "127.0.0.1" :port 0

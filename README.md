@@ -162,6 +162,15 @@ The same on every backend (#134, #108):
 
 `(request-header env "Mcp-Session-Id")` → the value or NIL, the name in any case. `:headers` of every backend is an `equal` hash table with lowercase names; the reader also takes an alist, for hand-built envs.
 
+## Has the client hung up? (0.16.0, #147)
+
+`(request-peer-closed-p env)` → true once the client closed its connection while the app works. Ask it from a long poll, a stream or a slow job, and stop.
+
+- The second value is NIL when the backend cannot tell. The async backend can (0.5.0, cleartext and TLS); Hunchentoot, Woo and HTTP/2 cannot yet.
+- Never blocks; a pipelined next request is kept. Any thread may ask, but read the request body first.
+- A client that only stopped sending (a half close) counts as gone, as in Go's `net/http`.
+- After the reply it answers NIL.
+
 ## Repeated HTTP/2 request headers
 
 On a backend stream, `http2-stream-request-header-list` returns ordinary
@@ -255,10 +264,11 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 - One port, two protocols: a connection that starts with the HTTP/2 preface (prior knowledge, RFC 9113 3.3) is HTTP/2; any other is HTTP/1.1, with the same app and contract. No `Upgrade: h2c` (RFC 9113 dropped it).
 - `:url-scheme` is `"http"`; `:remote-addr` / `:remote-port` are the client's.
 - One of `:ssl-cert` / `:ssl-key` alone, or a client CA without them, is a start error.
-- HTTP/1.1 comes from the system `http-server-http1`: `(serve-connection server stream &key logger scheme remote-addr remote-port extra connection-error read-timeout-p stop-p busy)` answers the requests on any binary stream. The async backend uses it too.
+- HTTP/1.1 comes from the system `http-server-http1`: `(serve-connection server stream &key logger scheme remote-addr remote-port extra connection-error read-timeout-p peer-closed-p stop-p busy)` answers the requests on any binary stream. The async backend uses it too.
 
 ## Changes
 
+- `http-server-protocol` 0.16.0, `http-server-http1` 0.3.0, `http-server-backend-async` 0.5.0: `request-peer-closed-p` (#147).
 - `http-server-protocol` 0.15.0: `request-header` (#145).
 - `http-server-backend-hunchentoot` 0.10.1: over TLS, `:read-timeout` ends silent clients and slow handshakes, 408 for a stopped body, `stop` ends idle workers (#140, security). On Windows the read timeout works over cleartext too (#144).
 - `http-server-backend-async` 0.4.1: over TLS, 408 for a stopped body (#141); no close_notify after a late app error (#137).
