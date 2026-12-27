@@ -557,7 +557,9 @@ is not GET (#116, RFC 9110 9.1).  Stops recording the head."
   (with-request-span (:method (symbol-name (hunchentoot:request-method request))
                       :target (hunchentoot:request-uri request)
                       :peer-addr (hunchentoot:remote-addr request)
-                      :peer-port (hunchentoot:remote-port request))
+                      :peer-port (hunchentoot:remote-port request)
+                      :server (%server acceptor)
+                      :headers (hunchentoot:headers-in request))
     (call-next-method)))
 
 (defun %octet-raw-body (env)

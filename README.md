@@ -135,11 +135,27 @@ Each request runs in a telemetry-protocol server span `http.server.request` with
 
 | Form | Use |
 |---|---|
-| `(with-request-span (&key method target peer-addr peer-port) &body body)` | around one request: span and log context |
+| `(with-request-span (&key method target peer-addr peer-port server remote-addr headers) &body body)` | around one request: span and log context; `server` and `headers` for the trace context below |
 | `(note-response-status status)` | when the head goes out |
 | `(log-app-error server logger condition &key late)` | the app failed; `late`: after the head |
 | `(log-refused-request server logger status reason)` | answered without the app |
 | `(log-server-event server level logger message &rest fields)` | any other line |
+
+### Trace context (0.17.0, #150)
+
+A client can send `traceparent`, `tracestate` and `baggage` (W3C). By default the server ignores the first two: each request is a trace of its own. Anyone can send them, so trust is a choice:
+
+```lisp
+(serve app :trust-trace-context t)          ; every client: an internal service
+(serve app :trust-trace-context             ; only what comes through the proxy
+       (lambda (request)
+         (equal "10.0.0.5" (getf request :remote-addr))))
+```
+
+- The function gets a plist with `:remote-addr`, `:request-uri` and `:headers`; `(request-header request name)` reads a header. A header proves nothing unless your proxy sets it and removes the client's. An error in the function counts as no and leaves a `warn` line.
+- Trusted: the request span is a child of the caller's span. No header or a malformed one: a trace of its own.
+- `(setf (server-trust-trace-context server) …)` changes it on a server, from the next request on.
+- `(request-baggage env)` → the baggage entries, each `(key value property…)`. They are what the client claims, trusted trace or not. The server uses them for nothing: check a value before you rely on it or send it on.
 
 ### Read timeout (#62)
 
@@ -268,6 +284,8 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-protocol` 0.17.0, `http-server-http1` 0.4.0, `http-server-backend-async` 0.6.0, `http-server-backend-http2` 0.14.0, `http-server-backend-hunchentoot` 0.11.0, `http-server-backend-woo` 0.11.0: `:trust-trace-context` on `serve`, off by default, and `request-baggage` (#150). The request span no longer takes the span around `start` as its parent.
+- `http-server-backend-async` 0.6.0 also needs io-socket 0.18.1: on CCL `localhost` is `127.0.0.1`, on ABCL `0.0.0.0` takes IPv4 only (#148).
 - `http-server-protocol` 0.16.0, `http-server-http1` 0.3.0, `http-server-backend-async` 0.5.0: `request-peer-closed-p` (#147).
 - `http-server-protocol` 0.15.0: `request-header` (#145).
 - `http-server-backend-hunchentoot` 0.10.1: over TLS, `:read-timeout` ends silent clients and slow handshakes, 408 for a stopped body, `stop` ends idle workers (#140, security). On Windows the read timeout works over cleartext too (#144).

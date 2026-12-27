@@ -11,9 +11,28 @@
 
 (defvar *%request* nil "The request this thread answers, inside WITH-REQUEST-SPAN.")
 
-(defun %call-with-request-span (thunk method target peer-addr peer-port)
+(defun %trusted-trace-context (server target remote-addr headers)
+  "The TRACE-CONTEXT in the request's headers when SERVER trusts the request with
+it, else NIL.  HEADERS is a function of no arguments that returns them."
+  (let ((trust (and server (server-trust-trace-context server))))
+    (when trust
+      (let ((headers (funcall headers)))
+        (when (or (eq trust t)
+                  (handler-case (funcall trust (list :remote-addr remote-addr
+                                                     :request-uri target
+                                                     :headers headers))
+                    (error (e)
+                      (log-server-event server :warn "HTTP-SERVER-PROTOCOL"
+                                        "trust-trace-context failed; trace context ignored"
+                                               :error (princ-to-string e))
+                      nil)))
+          (values (stack-telemetry:extract-trace-context headers)))))))
+
+(defun %call-with-request-span (thunk method target peer-addr peer-port server remote-addr headers)
   (stack-telemetry:with-span ("http.server.request"
                               :kind :server
+                              :parent (or (%trusted-trace-context server target (or remote-addr peer-addr) headers)
+                                          :none)
                               :attributes (list "http.request.method" method
                                                 "url.path" target))
     (let ((*%request* (%make-request (stack-telemetry:current-span)))
@@ -37,13 +56,21 @@
                        :error
                        :ok)))))))
 
-(defmacro with-request-span ((&key method target peer-addr peer-port) &body body)
+(defmacro with-request-span ((&key method target peer-addr peer-port
+                                server remote-addr headers)
+                             &body body)
   "Run BODY, which answers one request, inside a telemetry-protocol server span
 `http.server.request`.  METHOD and TARGET (strings), PEER-ADDR and PEER-PORT
 when given, and the trace and span ids are in the log-protocol context of BODY.
 Returns BODY's values.  The span has the status of NOTE-RESPONSE-STATUS; it
-ends as an error for a 5xx and after LOG-APP-ERROR."
-  `(%call-with-request-span (lambda () ,@body) ,method ,target ,peer-addr ,peer-port))
+ends as an error for a 5xx and after LOG-APP-ERROR.
+
+The span continues the trace of HEADERS (an alist or a hash table; the form is
+evaluated only when needed) if SERVER trusts the request with it
+(SERVER-TRUST-TRACE-CONTEXT).  REMOTE-ADDR, for that decision only: the client's
+address when PEER-ADDR is not given."
+  `(%call-with-request-span (lambda () ,@body) ,method ,target ,peer-addr ,peer-port
+                            ,server ,remote-addr (lambda () ,headers)))
 
 (defun note-response-status (status)
   "The response head with STATUS goes out: put it on the request's span.  Outside

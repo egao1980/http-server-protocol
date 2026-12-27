@@ -20,6 +20,7 @@
            #:server-port
            #:server-app
            #:server-log
+           #:server-trust-trace-context
            ;; router (#15)
            #:routing-error
            #:route-not-found
@@ -100,6 +101,7 @@
            #:bad-query-string
            #:bad-query-string-query
            #:request-header
+           #:request-baggage
            ;; request body (#12)
            #:*max-request-body-bytes*
            #:request-body-octets

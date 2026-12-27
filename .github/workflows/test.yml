@@ -31,6 +31,18 @@ jobs:
       system: http-server-backend-async
       os-json: ${{ inputs.os-json || '["ubuntu-latest","macos-latest","windows-latest"]' }}
 
+  # The async backend outside SBCL (#148)
+  test-async-impl:
+    if: ${{ !inputs.os-json }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lisp: [ccl-bin, abcl-bin]
+    uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
+    with:
+      lisp: ${{ matrix.lisp }}
+      system: http-server-backend-async
+
   test-http2:
     if: ${{ !inputs.os-json }}
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main

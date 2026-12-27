@@ -565,7 +565,9 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
     (http-server-protocol:with-request-span
         (:method (%method-string (http2/core:get-method stream))
          :target (or (http2/core:get-path stream) (http2/core:get-authority stream) "")
-         :peer-addr (first peer) :peer-port (second peer))
+         :peer-addr (first peer) :peer-port (second peer)
+         :server (http2-connect-server (http2/core:get-connection stream))
+         :headers (http2-stream-request-headers stream))
       (funcall thunk))))
 
 (defun %log-refused (stream status reason)

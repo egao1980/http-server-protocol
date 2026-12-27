@@ -74,7 +74,9 @@ Logs one line with STATUS and REASON.  → NIL (the connection closes)."
 (defun %answer (link method target version headers)
   "Answer one request inside a server span; its log lines carry the method,
 the target and the trace and span ids."
-  (srv:with-request-span (:method method :target target)
+  (srv:with-request-span (:method method :target target
+                          :server (link-server link) :remote-addr (link-remote-addr link)
+                          :headers headers)
     (multiple-value-bind (keep-open status)
         (%answer-request link method target version headers)
       (when status
