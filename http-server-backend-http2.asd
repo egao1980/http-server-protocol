@@ -12,7 +12,7 @@
                (:version "cl-stack-ssl" "3.5.9.10")
                ;; 2.2.1 exports GET-SETTINGS, VANILLA-SERVER-CONNECTION and the
                ;; error codes (#50, #87)
-               (:version "http2/server/threaded" "2.2.9")
+               (:version "http2/server/threaded" "2.2.10")
                (:version "encoding-protocol" "0.22.0")
                (:version "io-socket" "0.16.2")
                "flexi-streams" "usocket" "trivial-garbage" "trivial-gray-streams")

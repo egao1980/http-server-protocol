@@ -51,6 +51,12 @@ the replies that ended, in order."
                   (lambda () (get-output-stream-string log)))
       (http-server-protocol:stop server))))
 
+(defun %soon (function)
+  "True once FUNCTION is, within 2 s: the log line comes before the app's unwind."
+  (loop repeat 100
+        thereis (funcall function)
+        do (sleep 0.02)))
+
 (defun %pieces (count &optional (shape :stream) (left (constantly nil)))
   (http-server-protocol/tests/raw:piece-app shape count left))
 
@@ -78,6 +84,27 @@ the replies that ended, in order."
                       (ok (equal '((1 . 65536)) (%read-replies stream))))))
    (%pieces 1)))
 
+(deftest h2-no-tiny-frames
+  ;; A window that is no whole number of frames: what is left over goes out with
+  ;; the next octets.  Alone, its credit made a tiny frame of every later one, and
+  ;; a slow client ran into the write timeout.
+  (%call-with-window-server
+   (lambda (port log)
+     (declare (ignore log))
+     (%h2c-raw port
+               (lambda (stream)
+                 (%request stream 1 "/")
+                 (let ((frames 0))
+                   (%read-replies stream :until (lambda (n)
+                                                  (declare (ignore n))
+                                                  (incf frames)
+                                                  nil))
+                   (ok (<= frames 70) (format nil "~D frames for 64 pieces" frames))))))
+   (lambda (env)
+     (declare (ignore env))
+     (list 200 '() (make-array (* 1024 1024) :element-type '(unsigned-byte 8)
+                                             :initial-element 120)))))
+
 (deftest h2-window-never-opened
   (dolist (tls '(nil t))
     (let ((left nil))
@@ -94,7 +121,7 @@ the replies that ended, in order."
                                  log "connection closed" 5)))
                       (ok (= 1 (http-server-protocol/tests/raw:count-of "connection closed" text)))
                       (ok (zerop (http-server-protocol/tests/raw:count-of "app error" text)))
-                      (ok left "the app's write ended")))))
+                      (ok (%soon (lambda () left)) "the app's write ended")))))
        ;; 128 KiB: less than http2 would keep in memory.
        (%pieces 2 :stream (lambda () (setf left t)))
        :tls tls :write-timeout 0.5))))
@@ -197,7 +224,7 @@ the replies that ended, in order."
        (let ((text (http-server-protocol/tests/raw:wait-for-text log "connection closed" 5)))
          (ok (= 1 (http-server-protocol/tests/raw:count-of "connection closed" text)))
          (ok (zerop (http-server-protocol/tests/raw:count-of "app error" text)))
-         (ok left "the app's write ended")))
+         (ok (%soon (lambda () left)) "the app's write ended")))
      (%pieces 2 :stream (lambda () (setf left t))))))
 
 (deftest h2-upload-over-the-limit-while-another-waits
