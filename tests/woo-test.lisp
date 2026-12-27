@@ -76,8 +76,7 @@
         (%with-woo (port)
           (check-early-500 port path)
           (sleep 0.1)
-          (ok (= 1 (count-of (if (string= path "/early") "boom before the head" "is not of type")
-                             (%logged)))
+          (ok (= 1 (count-of "app error" (%logged)))
               "error logged once in :log")))))
 
   (deftest woo-empty-503-keeps-empty-body
