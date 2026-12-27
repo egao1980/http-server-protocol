@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-refused-query #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -180,8 +180,8 @@ a function that returns the recorded http.server.request spans."
 
 (defun check-request-log (get text-fn logger)
   "#128: one span per request, its ids in the app and in the log line of an app
-error.  #154: neither has the error's text.  GET sends one GET request for a path,
-TEXT-FN hands out new log text."
+error.  #154: neither has the error's text.  #156: nor the query, a token may be in
+it.  GET sends one GET request for a path, TEXT-FN hands out new log text."
   (call-recording-spans
    (lambda (spans)
      (flet ((span (path)
@@ -206,7 +206,7 @@ TEXT-FN hands out new log text."
        (loop for (path status message) in '(("/early" 500 "app error")
                                             ("/late" 200 "after the response head"))
              do (funcall text-fn)
-                (ignore-errors (funcall get path))
+                (ignore-errors (funcall get (format nil "~A?key=s3cr3t-query" path)))
                 (let* ((span (span path))
                        (id (stack-telemetry:telemetry-span-trace-id span))
                        (text (wait-for-text text-fn id)))
@@ -219,8 +219,28 @@ TEXT-FN hands out new log text."
                                       "SIMPLE-ERROR"))
                     (rove:ok (search part text) (format nil "~A in ~A" part text)))
                   (rove:ok (search "exception.type" (%span-text span)))
-                  (rove:ng (search "boom" (%span-text span)) "no error text in the span")
-                  (rove:ng (search "boom" text) "nor in the log")))))))
+                  (dolist (private '("boom" "s3cr3t-query"))
+                    (rove:ng (search private (%span-text span)) "not in the span")
+                    (rove:ng (search private text) "nor in the log"))))))))
+
+(defun check-refused-query (port text-fn)
+  "#156: a request the backend refuses leaves its query, and a Referer's, out of the
+log, whatever is wrong with it.  TEXT-FN hands out new log text."
+  (funcall text-fn)
+  (dolist (line '("GET /a b?key=s3cr3t-query HTTP/1.1"
+                  "GET http://[bad/?key=s3cr3t-query HTTP/1.1"
+                  "GET nonsense?key=s3cr3t-query HTTP/1.1"
+                  "GET /?key=s3cr3t-query HTTP/9.9"
+                  "GET /?key=s3cr3t-query"
+                  ;; the last: its line shows that the log has all of them
+                  "get /?key=s3cr3t-query HTTP/1.1"))
+    (raw-exchange port (format nil "~A~AHost: localhost~AReferer: http://x/?key=s3cr3t-query~A~
+                                    Connection: close~A~A"
+                               line (%crlf) (%crlf) (%crlf) (%crlf) (%crlf))
+                  :timeout 3))
+  (let ((text (wait-for-text text-fn "status=501")))
+    (rove:ok (search "request refused" text) text)
+    (rove:ng (search "s3cr3t" text) text)))
 
 (defun check-trace-context (server get)
   "#150: SERVER continues a client's trace only when told to; the app gets the

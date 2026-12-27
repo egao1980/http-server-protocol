@@ -104,6 +104,10 @@
                 (format nil "the logger is the library (#122): ~A" text))
             (ok (search "peer-addr=127.0.0.1" text) text)))))))
 
+(deftest async-refusals-have-no-query
+  (%with-async (port)
+    (check-refused-query port #'%logged)))
+
 (deftest async-empty-503-keeps-empty-body
   (%with-async (port)
     (check-empty-503 port)))

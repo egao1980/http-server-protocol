@@ -130,6 +130,7 @@
            #:wait-until-stopped
            #:with-request-span
            #:note-response-status
+           #:target-path
            #:log-server-event
            #:log-app-error
            #:log-refused-request

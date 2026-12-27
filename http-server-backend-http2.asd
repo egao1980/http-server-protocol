@@ -1,10 +1,10 @@
 (defsystem "http-server-backend-http2"
-  :version "0.14.0"
+  :version "0.14.1"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "concurrency-protocol" "0.1.0")
-               (:version "http-server-protocol" "0.17.0")
+               (:version "http-server-protocol" "0.19.0")
                (:version "http-server-http1" "0.4.0")
                ;; 0.14.0 exports PARSE-REQUEST-TARGET and PARSE-HOST-FIELD (#134, #108)
                (:version "http-protocol" "0.14.0")
