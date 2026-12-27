@@ -66,6 +66,15 @@ which the connection ran the app and read nothing does not count."
       (http2/core:flush-http2-data connection)
       (http2/core:close-http2-stream stream :reset))))
 
+(defun %shut-down (connection)
+  "End CONNECTION's traffic from another thread; its own thread closes it."
+  (let ((net (http2/core:get-network-stream connection)))
+    (handler-case
+        (if (typep net 'cleartext-stream)
+            (io-socket:deadline-stream-shutdown (%stream net))
+            (usocket:socket-shutdown (getf (cddr (%stream-peer net)) :socket) :io))
+      ((or stream-error usocket:socket-condition) () nil))))
+
 (defun %close-if-stalled (server connection)
   "Shut CONNECTION's socket down when all it waits for has stalled.  A connection
 that also carries a CONNECT tunnel is left alone."
@@ -79,27 +88,62 @@ that also carries a CONNECT tunnel is left alone."
       (http-server-protocol:log-server-event
        server :warn +logger+ "request body stalled; connection closed"
        :peer-addr (first peer) :peer-port (second peer))
-      (handler-case
-          (progn
-            (usocket:socket-shutdown (getf (cddr peer) :socket) :io)
-            ;; The reader may still be unwinding on Windows.
-            (%unwatch-connection server connection))
-        ((or stream-error usocket:socket-condition) () nil)))))
+      (%shut-down connection)
+      ;; The reader may still be unwinding on Windows.
+      (%unwatch-connection server connection))))
+
+;;; Write timeout (#153): a client that stops reading, so its socket is full.  A
+;;; reply goes out in pieces; one that is under way for the write timeout ends the
+;;; connection: the blocked write then fails.  A reply queued in http2 for want of
+;;; a flow-control window is not under way (#157).
+
+(defun %call-on-wire (stream thunk)
+  "Call THUNK, which sends one piece of STREAM's reply, under the watcher's eye."
+  (let* ((connection (http2/core:get-connection stream))
+         (server (http2-connect-server connection)))
+    (if (and server (%write-timeout server))
+        (let ((write (cons connection (%now))))
+          (stack-concurrency:with-lock ((%waiting-lock server))
+            (push write (%writes server)))
+          (unwind-protect (funcall thunk)
+            (stack-concurrency:with-lock ((%waiting-lock server))
+              (setf (%writes server) (remove write (%writes server) :test #'eq)))))
+        (funcall thunk))))
+
+(defun %close-untaken (server)
+  "End the connections whose client has not taken the piece being sent."
+  (let ((timeout (%write-timeout server))
+        (now (%now)))
+    (when timeout
+      (loop for (connection . since)
+              in (stack-concurrency:with-lock ((%waiting-lock server))
+                   (%writes server))
+            when (and (> (- now since) timeout)
+                      (not (%lost connection)))
+              do (setf (%lost connection) t)
+                 (let ((peer (%stream-peer (http2/core:get-network-stream connection))))
+                   (http-server-protocol:log-server-event
+                    server :info +logger+ "connection closed"
+                    :reason (format nil "the client took nothing for ~A s" timeout)
+                    :peer-addr (first peer) :peer-port (second peer)))
+                 (%shut-down connection)))))
 
 (defun %start-watcher (server)
-  "Start the thread that looks for silent connections, until %STOP-WATCHER."
-  (let ((timeout (%read-timeout server)))
-    (when timeout
+  "Start the thread that looks for silent connections, and for clients that take
+nothing, until %STOP-WATCHER."
+  (let ((timeouts (remove nil (list (%read-timeout server) (%write-timeout server)))))
+    (when timeouts
       (let ((stop (stack-concurrency:make-semaphore :name "http2 watcher")))
         (setf (%watcher-stop server) stop)
         (stack-concurrency:make-thread
          (lambda ()
            (loop until (stack-concurrency:wait-on-semaphore
-                        stop :timeout (min 1 (/ timeout 4)))
+                        stop :timeout (min 1 (/ (reduce #'min timeouts) 4)))
                  do (dolist (connection (stack-concurrency:with-lock ((%waiting-lock server))
                                           (%waiting-connections server)))
-                      (%close-if-stalled server connection))))
-         :name (format nil "http2 read timeout, port ~D"
+                      (%close-if-stalled server connection))
+                    (%close-untaken server)))
+         :name (format nil "http2 timeouts, port ~D"
                        (http-server-protocol:server-port server)))))))
 
 (defun %stop-watcher (server)

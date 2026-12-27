@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-async"
-  :version "0.6.0"
+  :version "0.7.0"
   :description "http-server-protocol backend: HTTP/1.1 on io-socket and event-backend-libuv"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -28,7 +28,8 @@
   :pathname "tests"
   :serial t
   :components ((:file "raw-client")
-               (:file "async-test"))
+               (:file "async-test")
+               (:file "async-write-timeout-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

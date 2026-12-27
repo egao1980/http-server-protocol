@@ -13,11 +13,12 @@
    (ssl-client-verify :initarg :ssl-client-verify :initform nil
                       :reader %backend-ssl-client-verify)
    (max-workers :initarg :max-workers :initform 100 :reader %backend-max-workers)
-   (read-timeout :initarg :read-timeout :initform 20 :reader %backend-read-timeout))
+   (read-timeout :initarg :read-timeout :initform 20 :reader %backend-read-timeout)
+   (write-timeout :initarg :write-timeout :initform 20 :reader %backend-write-timeout))
   (:documentation "HTTP/1.1 on io-socket and event-backend-libuv.  MAX-WORKERS:
 connections served at once.  READ-TIMEOUT: seconds a connection may stay
-silent (also the write window).  SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual
-TLS, as on the woo backend."))
+silent.  WRITE-TIMEOUT: seconds a client may take nothing of a reply (#153).
+SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS, as on the woo backend."))
 
 (defclass async-server (http-server)
   ((backlog :initarg :backlog :initform nil :reader %backlog)
@@ -28,6 +29,7 @@ TLS, as on the woo backend."))
                       :reader %ssl-client-verify)
    (max-workers :initarg :max-workers :reader %max-workers)
    (read-timeout :initarg :read-timeout :reader %read-timeout)
+   (write-timeout :initarg :write-timeout :reader %write-timeout)
    (lock :initform (cc:make-lock :name "async-server") :reader %lock)
    (changed :initform (cc:make-condition-variable :name "async-server")
             :reader %changed
@@ -47,16 +49,19 @@ TLS, as on the woo backend."))
 
 (defun make-async-backend (&key ssl-client-ca
                              (ssl-client-verify (and ssl-client-ca :required))
-                             max-workers read-timeout)
+                             max-workers read-timeout (write-timeout 20))
   "A backend for SERVE's :BACKEND: HTTP/1.1 on the stack's own sockets.
 MAX-WORKERS (default 100): connections served at once.  READ-TIMEOUT
 (seconds, default 20): how long a connection may stay silent.
+WRITE-TIMEOUT (seconds, default 20; NIL: no limit): how long a client may take
+nothing of a reply before its connection is closed.
 SSL-CLIENT-CA, SSL-CLIENT-VERIFY (:REQUIRED, the default with a CA, or
 :OPTIONAL): mutual TLS; need :SSL-CERT and :SSL-KEY on SERVE.  A delayed
 response is done when its function returns."
   (check-type ssl-client-verify (member nil :optional :required))
   (check-type max-workers (or null (integer 1)))
   (check-type read-timeout (or null (real (0))))
+  (check-type write-timeout (or null (real (0))))
   (when (and ssl-client-verify (null ssl-client-ca))
     (error 'http-server-start-error
            :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
@@ -64,7 +69,8 @@ response is done when its function returns."
                  :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
                  :ssl-client-verify ssl-client-verify
                  :max-workers (or max-workers 100)
-                 :read-timeout (or read-timeout 20)))
+                 :read-timeout (or read-timeout 20)
+                 :write-timeout write-timeout))
 
 (defmethod backend-make-server ((backend async-backend)
                                 &key (host "127.0.0.1") (port 8080) app
@@ -85,7 +91,8 @@ response is done when its function returns."
                  :ssl-client-ca (%backend-ssl-client-ca backend)
                  :ssl-client-verify (%backend-ssl-client-verify backend)
                  :max-workers (%backend-max-workers backend)
-                 :read-timeout (%backend-read-timeout backend)))
+                 :read-timeout (%backend-read-timeout backend)
+                 :write-timeout (%backend-write-timeout backend)))
 
 (defun %log (server level message &rest fields)
   "One log line of this backend (LOG-SERVER-EVENT)."

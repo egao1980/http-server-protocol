@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-hunchentoot"
-  :version "0.11.0"
+  :version "0.12.0"
   :description "http-server-protocol backend — Hunchentoot via Clack handler"
   :author "Nikolai Matiushev"
   :license "MIT"

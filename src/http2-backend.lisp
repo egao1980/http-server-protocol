@@ -14,7 +14,8 @@
                       :reader backend-ssl-client-verify)
    (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
                            :reader backend-max-request-body-bytes)
-   (read-timeout :initarg :read-timeout :initform nil :reader backend-read-timeout))
+   (read-timeout :initarg :read-timeout :initform nil :reader backend-read-timeout)
+   (write-timeout :initarg :write-timeout :initform 20 :reader backend-write-timeout))
   (:documentation "SSL-CLIENT-CA: PEM file of the CAs a TLS client certificate must
 come from.  SSL-CLIENT-VERIFY: :REQUIRED (the default with a CA; a handshake
 without one fails) or :OPTIONAL (asked for and verified when sent).
@@ -31,6 +32,9 @@ READ-TIMEOUT: seconds a client may stay silent in the middle of a request body
    (max-request-body-bytes :initarg :max-request-body-bytes :initform nil
                            :reader %max-request-body-bytes)
    (read-timeout :initarg :read-timeout :initform nil :reader %read-timeout)
+   (write-timeout :initarg :write-timeout :initform nil :reader %write-timeout)
+   (writes :initform '() :accessor %writes
+           :documentation "(connection . start) of each piece of a reply being sent.")
    (waiting :initform '() :accessor %waiting-connections
             :documentation "Connections with a request body still to come.")
    (waiting-lock :initform (stack-concurrency:make-lock :name "http2 waiting")
@@ -60,15 +64,17 @@ repeats. Pseudo-headers are handled separately. Treat the pairs as read-only."
                                     (ssl-client-verify (and ssl-client-ca :required))
                                     (max-request-body-bytes
                                      http-server-protocol:*max-request-body-bytes*)
-                                    (read-timeout 20))
+                                    (read-timeout 20) (write-timeout 20))
   "SSL-CLIENT-CA, SSL-CLIENT-VERIFY: mutual TLS (see HTTP2-SERVER-BACKEND).
 MAX-REQUEST-BODY-BYTES: body limit per stream (default
 HTTP-SERVER-PROTOCOL:*MAX-REQUEST-BODY-BYTES*), NIL for none.
 READ-TIMEOUT: seconds without data in the middle of a request body, NIL for no
-limit."
+limit.  WRITE-TIMEOUT: seconds a client may take for one 16 KiB piece of a reply
+before its connection is closed, NIL for no limit."
   (check-type ssl-client-verify (member nil :optional :required))
   (check-type max-request-body-bytes (or null (integer 0)))
   (check-type read-timeout (or null (real (0))))
+  (check-type write-timeout (or null (real (0))))
   (when (and ssl-client-verify (null ssl-client-ca))
     (error 'http-server-protocol:http-server-start-error
            :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
@@ -76,7 +82,8 @@ limit."
                  :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
                  :ssl-client-verify ssl-client-verify
                  :max-request-body-bytes max-request-body-bytes
-                 :read-timeout read-timeout))
+                 :read-timeout read-timeout
+                 :write-timeout write-timeout))
 
 (defun use-http2-server-backend ()
   (setf http-server-protocol:*http-server-backend* (make-http2-server-backend)))
@@ -153,6 +160,8 @@ see what the client asked for (#134)."
    (waiting :initform '() :accessor %waiting-streams
             :documentation "Streams whose request body has not ended.")
    (busy :initform nil :accessor %busy :documentation "The app runs.")
+   (lost :initform nil :accessor %lost
+         :documentation "The write timeout ended this connection.")
    (reading-since :initform 0 :accessor %reading-since
                   :documentation "When the app last returned."))
   (:documentation "H2 server connection that advertises ENABLE_CONNECT_PROTOCOL."))
@@ -239,23 +248,29 @@ served here, then the connection ends."
 
 (defun %socket-timeout-p (condition)
   "True when CONDITION is a read timeout of the cleartext listener's stream."
-  (typep condition 'io-socket:io-timeout))
+  (typep condition 'io-socket:io-read-timeout))
 
 (defun %serve-http1 (server stream)
   (let* ((peer (%stream-peer stream))
          (address (first peer))
-         (port (second peer)))
+         (port (second peer))
+         (raw (%stream stream)))
     (when (%read-timeout server)
-      (setf (io-socket:deadline-stream-read-timeout (%stream stream))
-            (%read-timeout server)))
+      (setf (io-socket:deadline-stream-read-timeout raw) (%read-timeout server)))
+    (setf (io-socket:deadline-stream-write-timeout raw) (%write-timeout server))
     (stack-log:with-context (:peer-addr address :peer-port port)
-      (http-server-http1:serve-connection
-       server stream
-       :logger +logger+
-       :remote-addr address :remote-port port
-       :read-timeout-p
-       #'%socket-timeout-p
-       :stop-p (lambda () (not (http-server-protocol:running-p server)))))))
+      (handler-case
+          (http-server-http1:serve-connection
+           server stream
+           :logger +logger+
+           :remote-addr address :remote-port port
+           :read-timeout-p
+           #'%socket-timeout-p
+           :stop-p (lambda () (not (http-server-protocol:running-p server))))
+        (io-socket:io-write-timeout (e) ; takes nothing of its reply (#153)
+          (http-server-protocol:log-server-event server :info +logger+ "connection closed"
+                                                 :reason (princ-to-string e))
+          (close raw :abort t))))))
 
 ;;; Request body (#41).  The stream class collects DATA frames (and credits
 ;;; the flow-control windows as they arrive); the app runs once the client
@@ -322,7 +337,9 @@ http2 drops the DATA still on its way."
                                     '("Payload Too Large") nil (lambda ()))
                (http2/core:write-rst-stream-frame stream http2/core:+no-error+)
                (http2/core:flush-http2-data conn))
-           (error (e) (%log-app-error conn e nil)))
+           (error (e)
+             (unless (%lost conn)
+               (%log-app-error conn e nil))))
          (http2/core:close-http2-stream stream :reset))))))
 
 (defun %apply-body-data (stream octets next)
@@ -472,22 +489,37 @@ An app's Connection: close (#35) is dropped; the stream ends as usual.")
 
 (defun %send-status-headers (stream status headers &key end-stream)
   (http-server-protocol:note-response-status status)
-  (http2/core:send-headers stream (%header-list status headers)
-                           :end-stream end-stream :end-headers t))
+  (let ((fields (%header-list status headers)))
+    (%call-on-wire stream
+                   (lambda ()
+                     (http2/core:send-headers stream fields :end-stream end-stream
+                                                            :end-headers t)))))
+
+(defun %write-pieces (stream out octets &key (end (length octets)))
+  "OCTETS up to END to OUT, STREAM's output, in pieces the write timeout is for."
+  (loop for start from 0 below end by 16384
+        do (let ((start start))
+             (%call-on-wire stream
+                            (lambda ()
+                              (write-sequence octets out
+                                              :start start
+                                              :end (min end (+ start 16384))))))))
 
 (defun %write-clack-body (stream body)
   "Send BODY (list of strings and octet vectors, octet vector or binary input
 stream) and end the stream."
-  (with-open-stream (out (http2/core:make-transport-output-stream stream nil nil))
+  (let ((out (http2/core:make-transport-output-stream stream nil nil)))
     (etypecase body
       (null)
-      (cons (dolist (chunk body) (write-sequence (%octets chunk 0 nil) out)))
-      (vector (write-sequence body out))
+      (cons (dolist (chunk body) (%write-pieces stream out (%octets chunk 0 nil))))
+      (vector (%write-pieces stream out body))
       (stream
        (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8))))
          (loop for len = (read-sequence buffer body)
                while (plusp len)
-               do (write-sequence buffer out :end len)))))))
+               do (%write-pieces stream out buffer :end len)))))
+    ;; Only a whole body ends the stream; after an error it is reset.
+    (%call-on-wire stream (lambda () (close out)))))
 
 (defun %empty-body-p (body)
   (or (null body) (and (consp body) (every (lambda (s) (zerop (length s))) body))))
@@ -531,7 +563,10 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
     (lambda (body &key (start 0) end &allow-other-keys)
       (%check-chunk body)
       (when body
-        (http2/core:write-data-frame stream (%octets body start end) :end-stream nil)))))
+        (%call-on-wire stream
+                       (lambda ()
+                         (http2/core:write-data-frame stream (%octets body start end)
+                                                      :end-stream nil)))))))
 
 (defun %http-responder (stream head-sent)
   (lambda (response)
@@ -552,8 +587,9 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
            (lambda (chunk &key (start 0) end close &allow-other-keys)
              (%check-chunk chunk)
              (when chunk
-               (write-sequence (%octets chunk start end) out))
-             (if close (close out) (force-output out)))))))))
+               (%write-pieces stream out (%octets chunk start end)))
+             (%call-on-wire stream (lambda ()
+                                     (if close (close out) (force-output out)))))))))))
 
 (defun %log-app-error (connection condition late)
   (http-server-protocol:log-app-error (http2-connect-server connection) +logger+
@@ -615,12 +651,17 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
                               (princ-to-string problem)))
             (t (%run-app stream env connect-p (lambda () (setf late t))))))
       (error (e)
-        (%log-app-error (http2/core:get-connection stream) e late)
         (cond
-          (late (%reset-stream stream))
-          (connect-p (%send-status-headers stream 500 '() :end-stream t))
-          (t (%send-full-response stream 500 '(:content-type "text/plain")
-                                  '("Internal Server Error") nil (lambda ()))))))))
+          ;; The write timeout: nothing more to say, and it is logged.
+          ((%lost (http2/core:get-connection stream))
+           (http2/core:close-http2-stream stream :reset))
+          (t
+           (%log-app-error (http2/core:get-connection stream) e late)
+           (cond
+             (late (%reset-stream stream))
+             (connect-p (%send-status-headers stream 500 '() :end-stream t))
+             (t (%send-full-response stream 500 '(:content-type "text/plain")
+                                     '("Internal Server Error") nil (lambda ()))))))))))
 
 (defun %dispatch-clack (stream &key connect-p)
   (when connect-p
@@ -641,6 +682,8 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
                  :ssl-client-verify (backend-ssl-client-verify backend)
                  :read-timeout
                  (backend-read-timeout backend)
+                 :write-timeout
+                 (backend-write-timeout backend)
                  :max-request-body-bytes (backend-max-request-body-bytes backend)))
 
 (defmethod http-server-protocol:start ((server http2-server) &key (background t))

@@ -16,22 +16,22 @@
   (stream nil)                          ; RAW, or the TLS stream over it
   (thread nil)                          ; the task's thread
   (busy nil)                            ; between a request head and its reply
+  (stalled nil)                         ; the peer takes no output: do not flush
   (aborted nil)                         ; the app failed in the middle of a reply
   (extra '()))                          ; env keys of the TLS peer
 
 (defun %accept-loop (server)
   "Take connections until the listener closes, one worker permit each."
   (let ((listener (%listener server))
-        (permits (%permits server))
-        (timeout (%read-timeout server)))
+        (permits (%permits server)))
     (loop
       (loop until (or (%stopping server)
                       (cc:wait-on-semaphore permits :timeout 0.2)))
       (when (%stopping server)
         (return))
       (let ((raw (handler-case
-                     (io:socket-accept listener :read-timeout timeout
-                                                :write-timeout timeout)
+                     (io:socket-accept listener :read-timeout (%read-timeout server)
+                                                :write-timeout (%write-timeout server))
                    (io:io-socket-error (e)
                      (unless (%stopping server)
                        (%log server :error "accept failed" :error (princ-to-string e)))
@@ -74,15 +74,19 @@
   (let ((raw (connection-raw conn)))
     (stack-log:with-context (:peer-addr (%ip-text (io:deadline-stream-peer-host raw))
                              :peer-port (io:deadline-stream-peer-port raw))
-      (unwind-protect
-           (handler-case (%serve-connection server conn)
-             (io:io-timeout ()            ; idle or slow peer
-               (%log server :debug "connection timed out"))
-             (%connection-error (e)
+      (flet ((lost (e)
                (unless (%stopping server)
                  (%log server :info "connection closed" :reason (princ-to-string e)))))
-        (%close-connection conn)
-        (%forget server conn)))))
+        (unwind-protect
+             (handler-case (%serve-connection server conn)
+               (io:io-write-timeout (e)   ; takes nothing of its reply (#153)
+                 (setf (connection-stalled conn) t)
+                 (lost e))
+               (io:io-timeout ()          ; idle or slow peer
+                 (%log server :debug "connection timed out"))
+               (%connection-error (e) (lost e)))
+          (%close-connection conn)
+          (%forget server conn))))))
 
 (defun %peer-closed-p (stream raw)
   "True when the client closed STREAM (RAW, or TLS over it).  Never waits.
@@ -148,13 +152,15 @@ the close does not reset a reply the peer has not read yet."
 
 (defun %close-connection (conn)
   "Close CONN: close_notify on TLS (best effort; none after a reply the app
-failed in, #137), then the socket."
+failed in, #137), then the socket.  A stalled peer's output is dropped: a flush
+would wait for the write timeout again."
   (let ((raw (connection-raw conn))
-        (stream (connection-stream conn)))
+        (stream (connection-stream conn))
+        (stalled (connection-stalled conn)))
     (%drop-pending raw)
     (when (and stream (not (eq stream raw)))
-      (%close-quietly stream :abort (connection-aborted conn)))
-    (%close-quietly raw)))
+      (%close-quietly stream :abort (or stalled (connection-aborted conn))))
+    (%close-quietly raw :abort stalled)))
 
 (defun %shutdown (conn)
   "End CONN's traffic from STOP; its task closes it."

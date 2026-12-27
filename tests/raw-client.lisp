@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-refused-query #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end #:check-write-timeout #:call-with-stalled-app))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -142,11 +142,11 @@ no limit)."
   "The file /file serves."
   (asdf:system-relative-pathname "http-server-protocol" "LICENSE"))
 
-(defun wait-for-text (text-fn needle)
+(defun wait-for-text (text-fn needle &optional (seconds 2))
   "The text TEXT-FN has given (it hands out new text on each call) once NEEDLE
-is in it, or after 2 seconds."
+is in it, or after SECONDS."
   (let ((text ""))
-    (loop repeat 100
+    (loop repeat (* 50 seconds)
           do (setf text (concatenate 'string text (funcall text-fn)))
           until (search needle text)
           do (sleep 0.02))
@@ -919,6 +919,88 @@ does not hold its connection past the read timeout."
   (multiple-value-bind (text closed-p) (raw-exchange port "" :timeout 4 :tls t)
     (rove:ok (string= "" text) "no request: no reply")
     (rove:ok closed-p "no request: closed")))
+
+;;; Write timeout (#153): a client that stops reading does not hold a thread.
+
+(defun %piece-app (shape pieces left)
+  "An app that answers with PIECES times 64 KiB: a list body, or (SHAPE
+:STREAM) one write each.  LEFT is called when the app is through with it."
+  (let ((piece (make-array 65536 :element-type '(unsigned-byte 8) :initial-element 120))
+        (head '(200 (:content-type "text/plain"))))
+    (lambda (env)
+      (declare (ignore env))
+      (if (eq shape :list)
+          (append head (list (loop repeat pieces collect piece)))
+          (lambda (responder)
+            (let ((writer (funcall responder head)))
+              (unwind-protect
+                   (progn (loop repeat pieces do (funcall writer piece))
+                     (funcall writer nil :close t))
+                (funcall left))))))))
+
+(defun call-with-stalled-app (serve text-fn stall &key (shape :stream))
+  "SERVE, called with an app, starts a server whose write timeout is about half a
+second; the reply is more than the socket buffers hold.  STALL gets the port and
+a function, and calls it while its client has stopped.  The app's write ends,
+the connection is closed, and it is logged as a lost client, no app error."
+  (let* ((left nil)
+         (server (funcall serve (%piece-app shape 1024 (lambda () (setf left t))))))
+    (unwind-protect
+         (funcall stall (http-server-protocol:server-port server)
+                  (lambda ()
+                    (let ((log (wait-for-text text-fn "connection closed" 5)))
+                      (when (eq shape :stream)
+                        (rove:ok left "the app's write ended"))
+                      (rove:ok (= 1 (count-of "connection closed" log))
+                               (format nil "logged once: ~S" log))
+                      (rove:ok (zerop (count-of "app error" log)) "no app error"))))
+      (http-server-protocol:stop server))))
+
+(defun %connect (port tls)
+  "A connection to PORT: its stream, and a function that ends it."
+  (if tls
+      (let ((stream (io-socket:tls-connect "127.0.0.1" port :read-timeout 10 :verify nil)))
+        (values stream (lambda () (ignore-errors (close stream :abort t)))))
+      (let ((socket (usocket:socket-connect "127.0.0.1" port
+                                            :element-type '(unsigned-byte 8) :timeout 10)))
+        (values (usocket:socket-stream socket)
+                (lambda () (ignore-errors (usocket:socket-close socket)))))))
+
+(defun %send-get (stream)
+  (write-sequence (map '(vector (unsigned-byte 8)) #'char-code (get-request "/" :close t))
+                  stream)
+  (finish-output stream))
+
+(defun check-write-timeout (serve text-fn &key tls)
+  "#153, HTTP/1.1.  SERVE and TEXT-FN as for CALL-WITH-STALLED-APP."
+  (dolist (shape '(:stream :list))
+    (rove:testing (format nil "~(~A~) body, a client that stops reading" shape)
+      (call-with-stalled-app
+       serve text-fn
+       (lambda (port stalled)
+         (multiple-value-bind (stream end) (%connect port tls)
+           (unwind-protect
+                (progn (%send-get stream)
+                  (rove:ok (read-byte stream) "the reply starts")
+                  (funcall stalled))
+             (funcall end))))
+       :shape shape)))
+  (rove:testing "a slow client that keeps reading gets it all"
+    (let* ((size (* 128 65536))
+           (server (funcall serve (%piece-app :list 128 (constantly nil)))))
+      (unwind-protect
+           (multiple-value-bind (stream end)
+               (%connect (http-server-protocol:server-port server) tls)
+             (unwind-protect
+                  (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8))))
+                    (%send-get stream)
+                    (rove:ok (< size (loop for n = (read-sequence buffer stream)
+                                           sum n
+                                           while (= n (length buffer))
+                                           do (sleep 0.01)))
+                             "the whole reply"))
+               (funcall end)))
+        (http-server-protocol:stop server)))))
 
 (defun wait-readable (socket timeout)
   "SOCKET has input within TIMEOUT seconds. USOCKET:WAIT-FOR-INPUT returns
