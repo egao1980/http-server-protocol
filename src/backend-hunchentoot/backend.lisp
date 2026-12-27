@@ -327,6 +327,7 @@ FLUSH NIL: the client takes nothing more, so what is unsent is dropped."
 
 (defstruct (%exchange (:constructor %make-exchange (body length chunked)))
   body length chunked (close nil)
+  (fault nil)                  ; the REQUEST-BODY-ERROR %APP-BODY signalled
   (unsent 0)) ; octets a streamed body still owes its Content-Length (#116)
 
 (defvar *%exchange* nil "The request being answered on this connection.")
@@ -619,15 +620,23 @@ which usocket knows."
         (error () nil))))
 
 (defun %app-body (exchange raw)
-  "RAW as the app reads it: a read timeout is REQUEST-BODY-TIMEOUT and ends the
-connection (#132).  The rest of the body is given up, not waited for."
-  (make-request-body-stream
-   raw
-   (lambda (e)
-     (when (%socket-timeout-p e)
-       (setf (%exchange-close exchange) t
-             (%exchange-body exchange) nil)
-       (error 'request-body-timeout :cause e)))))
+  "RAW as the app reads it: a read timeout is REQUEST-BODY-TIMEOUT (#132), broken
+chunked framing REQUEST-BODY-ERROR (#162).  Both end the connection.  The rest of
+the body is given up, not waited for."
+  (flet ((fail (condition)
+           (setf (%exchange-close exchange) t
+                 (%exchange-body exchange) nil
+                 (%exchange-fault exchange) condition)
+           (error condition)))
+    (make-request-body-stream
+     raw
+     (lambda (e)
+       (cond ((%socket-timeout-p e)
+              (fail (make-condition 'request-body-timeout :cause e)))
+             ((typep e 'chunga:input-chunking-body-corrupted)
+              (fail (make-condition 'request-body-error
+                                    :message "malformed chunked request body"
+                                    :cause e))))))))
 
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
@@ -682,13 +691,17 @@ connection (#132).  The rest of the body is given up, not waited for."
               (when (%client-lost-p e)
                 (%lost-client acceptor e))
               (let ((late hunchentoot::*headers-sent*)
-                    (client-p (typep e 'request-body-timeout)))
+                    (client-p (eq e (%exchange-fault *%exchange*))))
                 (when (or late (not client-p))
                   (log-app-error (%server acceptor) +logger+ e :late late))
                 (cond (late (%abort-connection))
-                      (client-p
-                       (error-reply hunchentoot:+http-request-time-out+
-                                    "Request Timeout"))
+                      (client-p              ; the client's fault, not the app's (#163)
+                       (let ((status (request-body-error-status e)))
+                         (log-refused-request (%server acceptor) +logger+ status
+                                              (princ-to-string e))
+                         (error-reply status (if (= status hunchentoot:+http-request-time-out+)
+                                                 "Request Timeout"
+                                                 "Bad Request"))))
                       (t
                        (error-reply hunchentoot:+http-internal-server-error+
                                     "Internal Server Error"))))))))))

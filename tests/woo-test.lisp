@@ -109,7 +109,9 @@
   ;; #57: fast-http refuses these already; kept as a regression check.
   (deftest woo-bad-framing-is-400-and-close
     (%with-woo (port)
-      (check-bad-framing port)))
+      (progn
+        (check-bad-framing port)
+        (check-bad-chunk port #'%logged :logged nil))))
   (deftest woo-no-server-header
     (%with-woo (port)
       (check-server-header port)))

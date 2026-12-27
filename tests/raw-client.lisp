@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end #:check-write-timeout #:call-with-stalled-app #:check-refused-query #:piece-app))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end #:check-write-timeout #:call-with-stalled-app #:check-refused-query #:piece-app #:check-bad-chunk))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -706,6 +706,26 @@ sees."
                       (format nil "~A: one response" label))
              (rove:ok closed-p (format nil "~A: connection closed" label)))))
 
+(defun check-bad-chunk (port text-fn &key (logged t))
+  "#162: a chunk size that is none, found while the app reads the body, is the
+client's fault: 400, closed, no app error.  LOGGED: one line says so (#163).
+TEXT-FN gives the new log text."
+  (funcall text-fn)
+  (multiple-value-bind (text closed-p)
+      (raw-exchange port (%framing-request "/echo" '("Transfer-Encoding: chunked")
+                                           (format nil "zz~A" (%crlf)))
+                    :timeout 3)
+    (rove:ok (eql 0 (search "HTTP/1.1 400" text)) (format nil "400: ~S" text))
+    (rove:ok (= 1 (count-of "HTTP/1.1" text)) "one reply")
+    (rove:ok closed-p "closed"))
+  (let ((log (if logged
+                 (wait-for-text text-fn "status=400")
+                 (funcall text-fn))))
+    (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))
+    (when logged
+      (rove:ok (= 1 (count-of "request refused" log)) (format nil "one line: ~S" log))
+      (rove:ok (search "status=400" log)))))
+
 ;;; The Server header (#111), backend-neutral: none unless the app sets one.
 
 (defun %head-lines (text)
@@ -920,7 +940,10 @@ text."
           (when (string= path "/own-body-error")
             (rove:ok (search "stopped sending" text) "the app's own answer"))))))
   (let ((log (funcall text-fn)))
-    (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))))
+    (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))
+    ;; #163: the two the server answered, not the two of the app.
+    (rove:ok (= 2 (count-of "request refused" log) (count-of "status=408" log))
+             (format nil "a line for each: ~S" log))))
 
 (defun check-silent-tls-clients (port)
   "#140: a client that sends no ClientHello, or nothing after the handshake,

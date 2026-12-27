@@ -14,7 +14,7 @@
   (version nil :read-only t)            ; the request's :HTTP/1.0 or :HTTP/1.1
   (method nil :read-only t)             ; the request method, a string
   (close nil)                           ; true: Connection: close, then close
-  (log nil :read-only t)                ; function of (message &rest fields)
+  (log nil :read-only t)                ; function of (condition late refused-status)
   (connection-error nil :read-only t)
   (head-sent nil)
   (status nil)                          ; the status sent, once the head is out
@@ -196,15 +196,17 @@ streamed body and returns its writer; (status headers body) is sent whole."
         (%on-wire exchange (lambda () (%write-chunk exchange data start end close)))))))
 
 (defun %fail (exchange condition status)
-  "After the head: log once and abort.  Before it: STATUS (500 is logged)."
+  "After the head: log once and abort.  Before it: STATUS, logged as an app error
+(500) or a refused request (#163)."
   (let ((log (exchange-log exchange)))
     (cond ((exchange-head-sent exchange)
-           (funcall log condition t)
+           (funcall log condition t nil)
            (%abort exchange))
           ((= status 500)
-           (funcall log condition nil)
+           (funcall log condition nil nil)
            (%send-list exchange +internal-error+))
           (t
+           (funcall log condition nil status)
            (setf (exchange-close exchange) t)
            (%send-list exchange (list status '(:content-type "text/plain") '()))))))
 

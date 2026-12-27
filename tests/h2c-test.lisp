@@ -292,9 +292,11 @@ and a host field for each of HOSTS."
                   :host "127.0.0.1" :port 0 :log log
                   :backend (make-http2-server-backend :read-timeout 0.5))))
     (unwind-protect
-         (http-server-protocol/tests/raw:check-body-timeout
-          (http-server-protocol:server-port server)
-          (lambda () (get-output-stream-string log)))
+         (let ((port (http-server-protocol:server-port server)))
+           (http-server-protocol/tests/raw:check-body-timeout
+            port (lambda () (get-output-stream-string log)))
+           (http-server-protocol/tests/raw:check-bad-chunk
+            port (lambda () (get-output-stream-string log))))
       (http-server-protocol:stop server))))
 
 (deftest h2c-stop-ends-idle-connections
