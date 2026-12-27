@@ -25,6 +25,18 @@ jobs:
       system: http-server-protocol
       os-json: ${{ inputs.os-json || '["ubuntu-latest","macos-latest","windows-latest"]' }}
 
+  # The Hunchentoot backend outside SBCL (#151)
+  test-impl:
+    if: ${{ !inputs.os-json }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lisp: [ccl-bin, abcl-bin]
+    uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
+    with:
+      lisp: ${{ matrix.lisp }}
+      system: http-server-protocol
+
   test-async:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
     with:

@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-http2"
-  :version "0.14.1"
+  :version "0.15.0"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -32,7 +32,8 @@
   :components ((:file "raw-client")
                (:file "http2-package")
                (:file "http2-backend-test")
-               (:file "h2c-test"))
+               (:file "h2c-test")
+               (:file "http2-write-timeout-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

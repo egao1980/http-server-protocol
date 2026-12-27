@@ -24,7 +24,6 @@
     ("HUNCHENTOOT" "ACCEPTOR-SHUTDOWN-P" :function)
     ("HUNCHENTOOT" "ACCEPTOR-TASKMASTER" :function)
     ("HUNCHENTOOT" "HANDLE-INCOMING-CONNECTION%" :function)
-    ("HUNCHENTOOT" "SET-TIMEOUTS" :function)
     ("HUNCHENTOOT" "WITH-LOCK-HELD" :function)
     ("CLACK.HANDLER.HUNCHENTOOT" "CLACK-ACCEPTOR" :class)
     ("CLACK.HANDLER.HUNCHENTOOT" "CLACK-SSL-ACCEPTOR" :class)
@@ -62,6 +61,8 @@ clack-handler-hunchentoot 0.5.0)"
                      :reader backend-max-accept-count)
    (read-timeout :initarg :read-timeout :initform 20
                  :reader backend-read-timeout)
+   (write-timeout :initarg :write-timeout :initform 20
+                  :reader backend-write-timeout)
    (ssl-client-ca :initarg :ssl-client-ca :initform nil
                   :reader backend-ssl-client-ca)
    (ssl-client-verify :initarg :ssl-client-verify :initform nil
@@ -82,6 +83,7 @@ router route with :CLIENT-CERT :REQUIRED answers 403)."))
    (ssl-key :initarg :ssl-key :initform nil :reader %ssl-key)
    (backlog :initarg :backlog :initform nil :reader %backlog)
    (read-timeout :initarg :read-timeout :initform 20 :reader %read-timeout)
+   (write-timeout :initarg :write-timeout :initform 20 :reader %write-timeout)
    (taskmaster-args :initarg :taskmaster-args :initform nil
                     :reader %taskmaster-args)
    (ssl-client-ca :initarg :ssl-client-ca :initform nil :reader %ssl-client-ca)
@@ -90,16 +92,18 @@ router route with :CLIENT-CERT :REQUIRED answers 403)."))
 
 (defun make-hunchentoot-backend (&key max-thread-count max-accept-count ssl-client-ca
                                    (ssl-client-verify (and ssl-client-ca :required))
-                                   (read-timeout 20))
+                                   (read-timeout 20) (write-timeout 20))
   "MAX-THREAD-COUNT, MAX-ACCEPT-COUNT: the worker cap (see HUNCHENTOOT-BACKEND).
 Hunchentoot counts the new connection too: MAX-ACCEPT-COUNT must exceed
 MAX-THREAD-COUNT.  SSL-CLIENT-CA: CA file for mutual TLS (needs :SSL-CERT and
 :SSL-KEY on SERVE).  SSL-CLIENT-VERIFY: :REQUIRED or :OPTIONAL (see
 HUNCHENTOOT-BACKEND).  READ-TIMEOUT: seconds a client may send nothing, between
-requests or inside one, and take nothing of a reply; NIL: no limit."
+requests or inside one; NIL: no limit.  WRITE-TIMEOUT: seconds a client may take
+nothing of a reply before its connection is closed; NIL: no limit."
   (check-type max-thread-count (or null (integer 1)))
   (check-type ssl-client-verify (member nil :optional :required))
   (check-type read-timeout (or null (real (0))))
+  (check-type write-timeout (or null (real (0))))
   (when (and ssl-client-verify (null ssl-client-ca))
     (error 'http-server-start-error
            :message ":SSL-CLIENT-VERIFY needs :SSL-CLIENT-CA"))
@@ -112,6 +116,7 @@ requests or inside one, and take nothing of a reply; NIL: no limit."
                  :max-thread-count max-thread-count
                  :max-accept-count max-accept-count
                  :read-timeout read-timeout
+                 :write-timeout write-timeout
                  :ssl-client-ca (and ssl-client-ca (namestring ssl-client-ca))
                  :ssl-client-verify ssl-client-verify))
 
@@ -208,6 +213,21 @@ Hunchentoot's decoder fails on (#116)."
                    :documentation "SSL_CTX that asks for and checks a client
 certificate, or NIL.")))
 
+;;; One connection of an acceptor.
+
+(defstruct (%connection (:constructor %make-connection (socket)))
+  socket
+  (raw nil)                             ; io-socket's stream on SOCKET
+  (tls nil)                             ; the TLS stream over RAW
+  (busy nil))
+
+(defvar *%connection* nil
+  "This worker's %CONNECTION.")
+
+(defvar *%socket* nil
+  "The accepted socket this worker is for.  A connection over the worker cap has
+no %CONNECTION: its 503 is sent without one.")
+
 ;;; Mutual TLS.  Hunchentoot makes each server stream with cl+ssl on the
 ;;; global context; with a client CA the handshake runs on our own context
 ;;; (peer verification; with :REQUIRED, fail without a certificate).
@@ -237,6 +257,8 @@ limit."
                      (cl+ssl:with-global-context (ctx) (handshake))
                      (handshake))))
         (setf *%peer* (list :stream (io:tls-stream-ssl-stream tls)))
+        (when *%connection*
+          (setf (%connection-tls *%connection*) tls))
         tls))))
 
 (defun %peer-env (env)
@@ -269,15 +291,20 @@ limit."
       #-hunchentoot-no-ssl 'stack-ssl-acceptor #+hunchentoot-no-ssl nil
       'stack-acceptor))
 
-(defun %abort-connection ()
+(defun %abort-connection (&key (flush t))
   "Leave PROCESS-CONNECTION without finishing the response.
 The stream is closed with :ABORT T here, so a chunked body gets no last chunk
 and a Content-Length body stays short: Hunchentoot 1.3.1.1 closes without
-:ABORT in its cleanup, which would end the chunked body as if complete."
-  (let ((stream hunchentoot::*hunchentoot-stream*))
+:ABORT in its cleanup, which would end the chunked body as if complete.
+FLUSH NIL: the client takes nothing more, so what is unsent is dropped."
+  (let ((stream hunchentoot::*hunchentoot-stream*)
+        (raw (and *%connection* (%connection-raw *%connection*))))
     ;; as in Hunchentoot's own cleanup: the peer may be gone already
-    (ignore-errors (finish-output stream))
-    (ignore-errors (close stream :abort t)))
+    (when flush
+      (ignore-errors (finish-output stream)))
+    (ignore-errors (close stream :abort t))
+    (when (and raw (not flush))
+      (ignore-errors (close raw :abort t))))
   (throw '%abort-connection nil))
 
 ;;; Unread request body, Connection: close (#35).
@@ -406,17 +433,6 @@ close frees what is left."
 ;;; reads EOF and ends.  A busy one ends after its request, when
 ;;; Hunchentoot's loop sees SHUTDOWN-P.
 
-(defstruct (%connection (:constructor %make-connection (socket)))
-  socket
-  (raw nil)                             ; io-socket's stream on SOCKET (TLS, Windows)
-  (busy nil))
-
-(defvar *%connection* nil "This worker's %CONNECTION.")
-
-(defvar *%socket* nil
-  "The accepted socket this worker is for.  A connection over the worker cap gets
-its 503 outside PROCESS-CONNECTION: *%CONNECTION* is NIL there.")
-
 (defun %shutdown-connection (connection)
   "Shut down CONNECTION's socket both ways.  The peer may be gone already
 (ENOTCONN), which usocket does not map to its own condition types."
@@ -444,12 +460,14 @@ its 503 outside PROCESS-CONNECTION: *%CONNECTION* is NIL there.")
           (%shutdown-connection connection))))
     raw))
 
-#+(and sbcl (or windows win32))
+#-lispworks
 (defmethod hunchentoot:initialize-connection-stream ((acceptor stack-acceptor) stream)
-  "SBCL's own socket stream ignores its timeout on Windows (#144): a silent
-client held its worker there."
-  (declare (ignore stream))
-  (%wrap-socket acceptor))
+  "io-socket's stream: Lisp socket streams bound no write (#153), SBCL's on
+Windows no read either (#144).  A connection over the worker cap has no worker:
+its short 503 goes out on the Lisp's own stream."
+  (if *%connection*
+      (%wrap-socket acceptor)
+      stream))
 
 (defun %shutdown-idle-connections (acceptor)
   (stack-concurrency:with-lock ((%connections-lock acceptor))
@@ -490,12 +508,32 @@ client held its worker there."
         (setf (%connections acceptor)
               (delete *%connection* (%connections acceptor)))))))
 
+(defun %client-lost-p (condition)
+  "True when CONDITION says that this connection's client is gone or takes
+nothing (#153), not that the app's own sockets failed."
+  (and *%connection*
+       (typep condition '(or io:io-write-timeout io:io-socket-error))
+       (let ((stream (stream-error-stream condition)))
+         (and stream
+              (or (eq stream (%connection-raw *%connection*))
+                  (eq stream (%connection-tls *%connection*)))))))
+
+(defun %lost-client (acceptor condition)
+  "Log the end of a connection whose client is gone, and leave it."
+  (log-server-event (%server acceptor) :info +logger+ "connection closed"
+                    :reason (princ-to-string condition))
+  (%abort-connection :flush nil))
+
 (defmethod hunchentoot:process-connection ((acceptor stack-acceptor-mixin) socket)
   "A client that is silent in the TLS handshake, between requests or in a
 request head ends its connection, also when the stream is io-socket's: no
 error.  Hunchentoot knows only usocket's timeouts."
   (declare (ignore socket))
-  (handler-bind ((io:io-timeout
+  (handler-bind ((error
+                   (lambda (e)
+                     (when (%client-lost-p e)
+                       (%lost-client acceptor e))))
+                 (io:io-timeout
                    (lambda (e)
                      (declare (ignore e))
                      (unless (%connection-busy *%connection*)
@@ -593,7 +631,8 @@ connection (#132).  The rest of the body is given up, not waited for."
 
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor stack-acceptor-mixin) request)
-  (let ((problem (%framing-problem (hunchentoot:headers-in request))))
+  (let ((other-case-p (%other-case-method-p request)) ; first: it ends the recording (#151)
+        (problem (%framing-problem (hunchentoot:headers-in request))))
     ;; No Server header naming the software (#111): Hunchentoot adds
     ;; "Hunchentoot <version>" unless :SERVER is set to NIL.  The app's
     ;; own :SERVER still goes out.
@@ -601,7 +640,7 @@ connection (#132).  The rest of the body is given up, not waited for."
     (when problem
       (return-from hunchentoot:acceptor-dispatch-request
         (%refuse acceptor hunchentoot:+http-bad-request+ "Bad Request" problem)))
-    (when (%other-case-method-p request)
+    (when other-case-p
       (return-from hunchentoot:acceptor-dispatch-request
         (%refuse acceptor hunchentoot:+http-not-implemented+ "Not Implemented"
                  "unknown method"))))
@@ -640,6 +679,8 @@ connection (#132).  The rest of the body is given up, not waited for."
           (respond)
           (handler-case (respond)
             (error (e)
+              (when (%client-lost-p e)
+                (%lost-client acceptor e))
               (let ((late hunchentoot::*headers-sent*)
                     (client-p (typep e 'request-body-timeout)))
                 (when (or late (not client-p))
@@ -778,10 +819,6 @@ app's own: the head says what GET would send (#107, RFC 9110 9.3.2)."
                (let ((client (handler-case (usocket:socket-accept listener)
                                (usocket:connection-aborted-error () nil))))
                  (when client
-                   (hunchentoot::set-timeouts
-                    client
-                    (hunchentoot:acceptor-read-timeout acceptor)
-                    (hunchentoot:acceptor-write-timeout acceptor))
                    (hunchentoot:handle-incoming-connection
                     (hunchentoot::acceptor-taskmaster acceptor) client)))))
            (setf done t))
@@ -808,6 +845,27 @@ app's own: the head says what GET would send (#107, RFC 9110 9.3.2)."
                                :element-type '(unsigned-byte 8)))
   (values))
 
+;;; The address asked for (#151).  usocket's CCL listener takes localhost as
+;;; ::1, its ABCL one takes 0.0.0.0 as :: and with it IPv6 connections;
+;;; io-socket's binds the name's first address, in that address's own family.
+#+(and (or ccl abcl) (not (or windows win32)))
+(defmethod hunchentoot:start-listening ((acceptor stack-acceptor-mixin))
+  (when (hunchentoot::acceptor-listen-socket acceptor)
+    (error "acceptor ~A is already listening" acceptor))
+  (let ((socket (io:socket-listener-socket
+                 (io:socket-listen (or (hunchentoot:acceptor-address acceptor) "0.0.0.0")
+                                   (hunchentoot:acceptor-port acceptor)
+                                   :backlog (hunchentoot:acceptor-listen-backlog
+                                             acceptor)))))
+    ;; usocket waits and accepts on the channel's blocking java.net.ServerSocket.
+    #+abcl
+    (let ((channel (usocket:socket socket)))
+      (java:jcall "configureBlocking" channel java:+true+)
+      (setf socket (usocket:make-stream-server-socket
+                    (java:jcall "socket" channel) :element-type '(unsigned-byte 8))))
+    (setf (hunchentoot::acceptor-listen-socket acceptor) socket))
+  (values))
+
 (defmethod backend-make-server ((backend hunchentoot-backend)
                                 &key (host "127.0.0.1") (port 8080) app
                                   ssl-cert ssl-key backlog log)
@@ -825,6 +883,8 @@ app's own: the head says what GET would send (#107, RFC 9110 9.3.2)."
                  :host host :port port :app app :log log :backlog backlog
                  :read-timeout
                  (backend-read-timeout backend)
+                 :write-timeout
+                 (backend-write-timeout backend)
                  :taskmaster-args
                  (append
                   (let ((n (backend-max-thread-count backend)))
@@ -867,9 +927,8 @@ server_address: port 0 and a host name are resolved now."
                    :persistent-connections-p t
                    :read-timeout
                    (%read-timeout server)
-                   ;; Hunchentoot refuses two different ones on SBCL.
                    :write-timeout
-                   (%read-timeout server)
+                   (%write-timeout server)
                    :taskmaster (apply #'make-instance
                                       'hunchentoot:one-thread-per-connection-taskmaster
                                       (%taskmaster-args server))

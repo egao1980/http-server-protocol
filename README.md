@@ -168,9 +168,17 @@ A client can send `traceparent`, `tracestate` and `baggage` (W3C). By default th
 
 ### Read timeout (#62)
 
-`(make-http2-server-backend :read-timeout 20)` (the default; NIL: none): seconds a client may send nothing in the middle of a request body. Its stream gets `RST_STREAM CANCEL`; when the whole connection is silent it is closed. For HTTP/1.1 on a cleartext listener it is the idle time of the connection. One `warn` line each on HTTP/2. The same key on `make-async-backend` and `make-hunchentoot-backend` (20 by default).
+`(make-http2-server-backend :read-timeout 20)` (the default; NIL: none): seconds a client may send nothing in the middle of a request body. Its stream gets `RST_STREAM CANCEL`; when the whole connection is silent it is closed. For HTTP/1.1 on a cleartext listener it is the idle time of the connection. One `warn` line each on HTTP/2. The same key on `make-async-backend` (NIL there means 20) and `make-hunchentoot-backend` (20 by default).
 
 A body that stops arriving signals `request-body-timeout` where the app reads it. An app that does not handle it gets `408 Request Timeout` and `Connection: close` from the server (#132). Over TLS too, with a close_notify after the 408 (#140, #141): async and Hunchentoot make their TLS streams with io-socket's `wrap-tls-server`. There the same time limits the handshake. `(make-request-body-stream source on-error)` is the wrapper backends use for it.
+
+### Write timeout (#153)
+
+`:write-timeout` on `make-async-backend`, `make-hunchentoot-backend` and `make-http2-server-backend`: seconds a client may take nothing of a reply (default 20; NIL: no limit). Then the connection is closed and its thread is free. One `info` line, "connection closed"; the app's write gets an error, which is not logged as an app error. A slow client that keeps reading is not touched.
+
+- HTTP/1.1 (async, Hunchentoot, a cleartext HTTP/2 listener): the time counts from the last octets the client took.
+- HTTP/2: the time is for one 16 KiB piece of a reply, so a client slower than that per 20 s is closed. A reply that waits for the client's flow-control window is not covered yet (#157).
+- Woo: no option. It holds no thread for a slow client: replies wait in memory, and a connection without any traffic is closed after `woo.ev:*connection-timeout*` seconds (900). That limit covers reads and writes together, so a low value also ends quiet event streams.
 
 `start` with `:background nil` returns after `stop` from another thread, on every backend (#125). A backend whose own loop does not block calls `wait-until-stopped`.
 
@@ -276,7 +284,7 @@ Per route: `:client-cert :required` on `add-route` or `mount`. On a mount it cov
 A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as the default. Locked decisions:
 
 - **System:** `http-server-backend-async` in this repository, like the other three backends (`src/backend-async/`, package `http-server-backend-async`). Version 0.1.0.
-- **API:** `make-async-backend (&key ssl-client-ca ssl-client-verify max-workers read-timeout)` returns an `async-backend`; `serve … :backend (make-async-backend)` as with the others. Server class `async-server`. Nothing else is exported.
+- **API:** `make-async-backend (&key ssl-client-ca ssl-client-verify max-workers read-timeout write-timeout)` returns an `async-backend`; `serve … :backend (make-async-backend)` as with the others. Server class `async-server`. Nothing else is exported.
 - **Sockets:** `io-socket` (`socket-listen`, `socket-accept`, `close-listener`); TLS through `cl-stack-ssl`. Connections run as tasks on `event-protocol` with `event-backend-libuv`; locks through `concurrency-protocol`. No usocket, no bordeaux-threads.
 - **Wire format:** the HTTP/1.1 request head, body framing and chunked streams come from `http-protocol` (egao1980/http-protocol#108, a prerequisite). No parser in the backend.
 - **Contract:** the shared raw-client checks the woo and hunchentoot suites run (streaming, late abort, early 500, empty 503, unread body, request body, `Connection: close`, bad framing, bound address, port 0), bind failure, refused half TLS config and TLS. Sealed tests: `tests/async-test.lisp` (14 tests; all pass today with the woo backend standing in for `make-async-backend`). Mutual TLS (`:ssl-client-ca`, `:ssl-client-verify`) follows the "Mutual TLS" section; its test is added after 0.1.0.
@@ -293,6 +301,8 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-backend-async` 0.7.0, `http-server-backend-hunchentoot` 0.12.0, `http-server-backend-http2` 0.15.0: `:write-timeout`, 20 s by default (#153, security). Before, a client that stopped reading held a Hunchentoot or HTTP/2 thread without limit; async used its read timeout and logged nothing.
+- `http-server-backend-hunchentoot` 0.12.0 also: on CCL `localhost` is `127.0.0.1`; on ABCL `0.0.0.0` takes IPv4 only, and a request with bad framing gets its 400 (#151). Cleartext connections run on io-socket streams on every Lisp.
 - `http-server-protocol` 0.19.0, `http-server-backend-http2` 0.14.1: **`target` in the log lines no longer has the query string**, on every backend and in the app's own lines during a request; it is dropped, not masked. An app that needs the query in its log writes `:query-string` itself. `target-path` is exported for backend authors. `:request-uri`, for the app and for a `:trust-trace-context` function, is unchanged (#156).
 - `http-server-protocol` 0.18.0: an app error's text stays out of the request span and the log line, on every backend; `*log-app-error-text*` puts it in the log. `url.path` has no query (#154).
 - `http-server-protocol` 0.17.0, `http-server-http1` 0.4.0, `http-server-backend-async` 0.6.0, `http-server-backend-http2` 0.14.0, `http-server-backend-hunchentoot` 0.11.0, `http-server-backend-woo` 0.11.0: `:trust-trace-context` on `serve`, off by default, and `request-baggage` (#150). The request span no longer takes the span around `start` as its parent.
