@@ -140,6 +140,10 @@
   (%with-async (port)
     (check-bad-framing port)))
 
+(deftest async-bad-chunk-is-400-and-logged
+  (%with-async (port)
+    (check-bad-chunk port #'%logged)))
+
 (deftest async-no-server-header
   (%with-async (port)
     (check-server-header port)))

@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end #:check-write-timeout #:call-with-stalled-app #:check-refused-query))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end #:check-write-timeout #:call-with-stalled-app #:check-refused-query #:piece-app #:check-bad-chunk))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -339,6 +339,12 @@ and returns the reply's text."
        (list (parse-integer path :start 8) '()))
       ((eql 0 (search "/status-empty/" path))
        (list (parse-integer path :start 14) '() '("")))
+      ((eql 0 (search "/status-file/" path))
+       (list (parse-integer path :start 13) '() (contract-file)))
+      ((eql 0 (search "/status-list/" path))
+       (list (parse-integer path :start 13) '() '("no body")))
+      ((string= path "/length-304")
+       '(304 (:content-length 10) ()))
       ((string= path "/string-length")
        (list 200 '(:content-type "text/plain" :content-length "3")
              (%octets 1 2 3)))
@@ -700,6 +706,26 @@ sees."
                       (format nil "~A: one response" label))
              (rove:ok closed-p (format nil "~A: connection closed" label)))))
 
+(defun check-bad-chunk (port text-fn &key (logged t))
+  "#162: a chunk size that is none, found while the app reads the body, is the
+client's fault: 400, closed, no app error.  LOGGED: one line says so (#163).
+TEXT-FN gives the new log text."
+  (funcall text-fn)
+  (multiple-value-bind (text closed-p)
+      (raw-exchange port (%framing-request "/echo" '("Transfer-Encoding: chunked")
+                                           (format nil "zz~A" (%crlf)))
+                    :timeout 3)
+    (rove:ok (eql 0 (search "HTTP/1.1 400" text)) (format nil "400: ~S" text))
+    (rove:ok (= 1 (count-of "HTTP/1.1" text)) "one reply")
+    (rove:ok closed-p "closed"))
+  (let ((log (if logged
+                 (wait-for-text text-fn "status=400")
+                 (funcall text-fn))))
+    (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))
+    (when logged
+      (rove:ok (= 1 (count-of "request refused" log)) (format nil "one line: ~S" log))
+      (rove:ok (search "status=400" log)))))
+
 ;;; The Server header (#111), backend-neutral: none unless the app sets one.
 
 (defun %head-lines (text)
@@ -829,22 +855,36 @@ the next reply must not fill it up."
         (rove:ok (= 1 (count-of "HTTP/1.1" text)) "short body: no second reply in it")
         (rove:ok (search +last-chunk+ text) "short body: the backend frames it itself"))))
 
-(defun check-bodyless-status (port)
+(defun check-bodyless-status (port &key zero-on-204)
   "#116: a reply without a body has no Content-Type the app did not give, and
-is not chunked."
-  (dolist (status '(304 308 404 405 416))
-    (dolist (prefix '("/status/" "/status-empty/"))
-      (let* ((path (format nil "~A~D" prefix status))
-             (text (raw-exchange port (get-request path :close t)))
-             (lines (%head-lines text)))
-        (rove:ok (eql 0 (search (format nil "HTTP/1.1 ~D" status) text))
-                 (format nil "~A: ~D" path status))
-        (rove:ok (notany (lambda (line) (eql 0 (search "content-type:" line))) lines)
-                 (format nil "~A: no Content-Type ~S" path lines))
-        (rove:ok (notany (lambda (line) (eql 0 (search "transfer-encoding:" line))) lines)
-                 (format nil "~A: not chunked" path))
-        (rove:ok (string= "" (subseq text (or (header-end text) 0)))
-                 (format nil "~A: no body" path))))))
+is not chunked.  #160: a 304 or 204 has no Content-Length the app did not give,
+and no body even when the app gives one.  ZERO-ON-204: Content-Length: 0 passes
+on a 204 (Woo writes it itself)."
+  (flet ((get-lines (path)
+           (let ((text (raw-exchange port (get-request path :close t))))
+             (rove:ok (string= "" (subseq text (or (header-end text) 0)))
+                      (format nil "~A: no body" path))
+             (values (%head-lines text) text)))
+         (with-field (name lines)
+           (remove-if-not (lambda (line) (eql 0 (search name line))) lines)))
+    (dolist (status '(304 308 404 405 416))
+      (dolist (prefix '("/status/" "/status-empty/"))
+        (let ((path (format nil "~A~D" prefix status)))
+          (multiple-value-bind (lines text) (get-lines path)
+            (rove:ok (eql 0 (search (format nil "HTTP/1.1 ~D" status) text))
+                     (format nil "~A: ~D" path status))
+            (rove:ok (null (with-field "content-type:" lines))
+                     (format nil "~A: no Content-Type ~S" path lines))
+            (rove:ok (null (with-field "transfer-encoding:" lines))
+                     (format nil "~A: not chunked" path))))))
+    (dolist (path '("/status/304" "/status-empty/304" "/status-file/304" "/status-list/304"
+                    "/status-file/204" "/status-list/204"))
+      (rove:ok (null (remove (if (and zero-on-204 (search "204" path)) "content-length: 0" "")
+                             (with-field "content-length:" (get-lines path))
+                             :test #'string=))
+               (format nil "~A: no Content-Length" path)))
+    (rove:ok (equal '("content-length: 10") (with-field "content-length:" (get-lines "/length-304")))
+             "a 304 keeps the app's Content-Length")))
 
 (defun check-server-name (port)
   "#134: :SERVER-NAME is the name the client asked for, :SERVER-PORT the port
@@ -900,7 +940,10 @@ text."
           (when (string= path "/own-body-error")
             (rove:ok (search "stopped sending" text) "the app's own answer"))))))
   (let ((log (funcall text-fn)))
-    (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))))
+    (rove:ok (zerop (count-of "app error" log)) (format nil "no app error: ~S" log))
+    ;; #163: the two the server answered, not the two of the app.
+    (rove:ok (= 2 (count-of "request refused" log) (count-of "status=408" log))
+             (format nil "a line for each: ~S" log))))
 
 (defun check-silent-tls-clients (port)
   "#140: a client that sends no ClientHello, or nothing after the handshake,
@@ -922,7 +965,7 @@ does not hold its connection past the read timeout."
 
 ;;; Write timeout (#153): a client that stops reading does not hold a thread.
 
-(defun %piece-app (shape pieces left)
+(defun piece-app (shape pieces left)
   "An app that answers with PIECES times 64 KiB: a list body, or (SHAPE
 :STREAM) one write each.  LEFT is called when the app is through with it."
   (let ((piece (make-array 65536 :element-type '(unsigned-byte 8) :initial-element 120))
@@ -944,7 +987,7 @@ second; the reply is more than the socket buffers hold.  STALL gets the port and
 a function, and calls it while its client has stopped.  The app's write ends,
 the connection is closed, and it is logged as a lost client, no app error."
   (let* ((left nil)
-         (server (funcall serve (%piece-app shape 1024 (lambda () (setf left t))))))
+         (server (funcall serve (piece-app shape 1024 (lambda () (setf left t))))))
     (unwind-protect
          (funcall stall (http-server-protocol:server-port server)
                   (lambda ()
@@ -990,7 +1033,7 @@ the connection is closed, and it is logged as a lost client, no app error."
     ;; Takes longer in all than the write timeout.  2 s: a slow machine frees
     ;; the receive buffer in steps of more than half a second.
     (let* ((size (* 128 65536))
-           (server (funcall serve (%piece-app :list 128 (constantly nil)) 2)))
+           (server (funcall serve (piece-app :list 128 (constantly nil)) 2)))
       (unwind-protect
            (multiple-value-bind (stream end)
                (%connect (http-server-protocol:server-port server) tls)

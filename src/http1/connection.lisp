@@ -127,9 +127,13 @@ a no-op without a PEER-CLOSED-P."
                        (hp:make-content-length-input-stream stream (or length 0))))
              (exchange (make-exchange stream version method
                                       (%client-close-p version headers)
-                                      (lambda (condition late)
-                                        (srv:log-app-error server (link-logger link)
-                                                           condition :late late))
+                                      (lambda (condition late refused-status)
+                                        (if refused-status
+                                            (srv:log-refused-request server (link-logger link)
+                                                                     refused-status
+                                                                     (princ-to-string condition))
+                                            (srv:log-app-error server (link-logger link)
+                                                               condition :late late)))
                                       (link-connection-error link)))
              (env (%make-env :method request-method :target target :parts parts :version version
                              :headers headers :length length

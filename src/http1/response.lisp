@@ -14,7 +14,7 @@
   (version nil :read-only t)            ; the request's :HTTP/1.0 or :HTTP/1.1
   (method nil :read-only t)             ; the request method, a string
   (close nil)                           ; true: Connection: close, then close
-  (log nil :read-only t)                ; function of (message &rest fields)
+  (log nil :read-only t)                ; function of (condition late refused-status)
   (connection-error nil :read-only t)
   (head-sent nil)
   (status nil)                          ; the status sent, once the head is out
@@ -75,11 +75,22 @@ peer's (#98): noted in EXCHANGE so %RESPOND does not log it as the app's."
   (setf (exchange-head-sent exchange) t
         (exchange-status exchange) status))
 
-(defun %send-file (exchange status fields path)
+(defun %length-field (exchange status headers length)
+  "The Content-Length field, as an alist, for a body of LENGTH octets and the app's
+HEADERS.  None on 1xx and 204.  A 304 says what the 200 would have had, so only
+the app's own (#160, RFC 9110 8.6); HEAD prefers that one (#107)."
+  (let ((value (cond ((or (<= 100 status 199) (= status 204)) nil)
+                     ((= status 304) (%app-content-length headers))
+                     ((string= (exchange-method exchange) "HEAD")
+                      (or (%app-content-length headers) length))
+                     (t length))))
+    (and value (list (cons "Content-Length" value)))))
+
+(defun %send-file (exchange status headers fields path)
   (let ((stream (exchange-stream exchange)))
     (with-open-file (in path :element-type '(unsigned-byte 8))
       (%write-head exchange status
-                   (append fields (list (cons "Content-Length" (file-length in)))))
+                   (append fields (%length-field exchange status headers (file-length in))))
       (unless (%no-body-p exchange status)
         (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8))))
           (loop for n = (read-sequence buffer in)
@@ -107,18 +118,14 @@ status or body element fails before any octet is written."
     (let ((stream (exchange-stream exchange))
           (fields (%response-headers exchange headers)))
       (if (pathnamep body)
-          (%send-file exchange status fields body)
-          (let* ((chunks (if (listp body)
-                             (mapcar #'%chunk-octets body)
-                             (list (%chunk-octets body))))
-                 (length (or (and (string= (exchange-method exchange) "HEAD")
-                                  ;; HEAD: the length GET would send (#107)
-                                  (%app-content-length headers))
-                             (reduce #'+ chunks :key #'length))))
+          (%send-file exchange status headers fields body)
+          (let ((chunks (if (listp body)
+                            (mapcar #'%chunk-octets body)
+                            (list (%chunk-octets body)))))
             (%write-head exchange status
-                         (if (or (<= 100 status 199) (= status 204))
-                             fields
-                             (append fields (list (cons "Content-Length" length)))))
+                         (append fields
+                                 (%length-field exchange status headers
+                                                (reduce #'+ chunks :key #'length))))
             (unless (%no-body-p exchange status)
               (dolist (chunk chunks)
                 (write-sequence chunk stream)))))
@@ -189,15 +196,17 @@ streamed body and returns its writer; (status headers body) is sent whole."
         (%on-wire exchange (lambda () (%write-chunk exchange data start end close)))))))
 
 (defun %fail (exchange condition status)
-  "After the head: log once and abort.  Before it: STATUS (500 is logged)."
+  "After the head: log once and abort.  Before it: STATUS, logged as an app error
+(500) or a refused request (#163)."
   (let ((log (exchange-log exchange)))
     (cond ((exchange-head-sent exchange)
-           (funcall log condition t)
+           (funcall log condition t nil)
            (%abort exchange))
           ((= status 500)
-           (funcall log condition nil)
+           (funcall log condition nil nil)
            (%send-list exchange +internal-error+))
           (t
+           (funcall log condition nil status)
            (setf (exchange-close exchange) t)
            (%send-list exchange (list status '(:content-type "text/plain") '()))))))
 

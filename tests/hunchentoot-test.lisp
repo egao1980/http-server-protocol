@@ -393,6 +393,10 @@
   (%with-streaming-server (port log)
     (check-bad-framing port)))
 
+(deftest bad-chunk-is-400-and-logged
+  (%with-streaming-server (port log)
+    (check-bad-chunk port (lambda () (get-output-stream-string log)))))
+
 ;;; #111: no Server header naming the software.
 
 (deftest no-server-header
