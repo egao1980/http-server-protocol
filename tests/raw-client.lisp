@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end #:check-write-timeout #:call-with-stalled-app #:check-refused-query))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end #:check-write-timeout #:call-with-stalled-app #:check-refused-query #:piece-app))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -922,7 +922,7 @@ does not hold its connection past the read timeout."
 
 ;;; Write timeout (#153): a client that stops reading does not hold a thread.
 
-(defun %piece-app (shape pieces left)
+(defun piece-app (shape pieces left)
   "An app that answers with PIECES times 64 KiB: a list body, or (SHAPE
 :STREAM) one write each.  LEFT is called when the app is through with it."
   (let ((piece (make-array 65536 :element-type '(unsigned-byte 8) :initial-element 120))
@@ -944,7 +944,7 @@ second; the reply is more than the socket buffers hold.  STALL gets the port and
 a function, and calls it while its client has stopped.  The app's write ends,
 the connection is closed, and it is logged as a lost client, no app error."
   (let* ((left nil)
-         (server (funcall serve (%piece-app shape 1024 (lambda () (setf left t))))))
+         (server (funcall serve (piece-app shape 1024 (lambda () (setf left t))))))
     (unwind-protect
          (funcall stall (http-server-protocol:server-port server)
                   (lambda ()
@@ -990,7 +990,7 @@ the connection is closed, and it is logged as a lost client, no app error."
     ;; Takes longer in all than the write timeout.  2 s: a slow machine frees
     ;; the receive buffer in steps of more than half a second.
     (let* ((size (* 128 65536))
-           (server (funcall serve (%piece-app :list 128 (constantly nil)) 2)))
+           (server (funcall serve (piece-app :list 128 (constantly nil)) 2)))
       (unwind-protect
            (multiple-value-bind (stream end)
                (%connect (http-server-protocol:server-port server) tls)

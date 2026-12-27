@@ -159,7 +159,10 @@ see what the client asked for (#134)."
    (server :initarg :server :initform nil :accessor http2-connect-server)
    (waiting :initform '() :accessor %waiting-streams
             :documentation "Streams whose request body has not ended.")
-   (busy :initform nil :accessor %busy :documentation "The app runs.")
+   (busy :initform nil :accessor %busy
+         :documentation "The connection's thread while the app runs in it.")
+   (deferred :initform '() :accessor %deferred
+     :documentation "(stream . thunk) of the answers that wait for the app to return.")
    (lost :initform nil :accessor %lost
          :documentation "The write timeout ended this connection.")
    (reading-since :initform 0 :accessor %reading-since
@@ -175,7 +178,13 @@ see what the client asked for (#134)."
    (body-octets :initform 0 :accessor http2-stream-body-octets)
    (body-at :initform 0 :accessor %body-at
             :documentation "When the client last sent a part of this request.")
-   (body-refused-p :initform nil :accessor http2-stream-body-refused-p)))
+   (body-refused-p :initform nil :accessor http2-stream-body-refused-p)
+   (closed-p :initform nil :accessor %closed-p)))
+
+(define-condition stream-closed (error) ()
+  (:report "The HTTP/2 stream was closed before the reply was sent.")
+  (:documentation "What the app's write gets when the client reset the stream.  Not
+logged as an app error."))
 
 (defmethod http2/core:get-settings append ((connection http2-connect-connection))
   '((:enable-connect-protocol . 1)))
@@ -206,7 +215,8 @@ see what the client asked for (#134)."
   (%body-ended stream)
   (cond
     ((http2-stream-body-refused-p stream)
-     (http2/core:close-http2-stream stream :refused))
+     (unless (%busy (http2/core:get-connection stream)) ; its 413 is still to go
+       (http2/core:close-http2-stream stream :refused)))
     ((http2-stream-connect-dispatched-p stream) nil)
     (t (%dispatch-clack stream :connect-p nil))))
 
@@ -326,7 +336,7 @@ served here, then the connection ends."
 http2 drops the DATA still on its way."
   (unless (http2-stream-body-refused-p stream)
     (setf (http2-stream-body-refused-p stream) t)
-    (%call-in-span
+    (%answer
      stream
      (lambda ()
        (let ((conn (http2/core:get-connection stream)))
@@ -337,6 +347,7 @@ http2 drops the DATA still on its way."
                                     '("Payload Too Large") nil (lambda ()))
                (http2/core:write-rst-stream-frame stream http2/core:+no-error+)
                (http2/core:flush-http2-data conn))
+           (stream-closed () nil)
            (error (e)
              (unless (%lost conn)
                (%log-app-error conn e nil))))
@@ -496,14 +507,16 @@ An app's Connection: close (#35) is dropped; the stream ends as usual.")
                                                             :end-headers t)))))
 
 (defun %write-pieces (stream out octets &key (end (length octets)))
-  "OCTETS up to END to OUT, STREAM's output, in pieces the write timeout is for."
+  "OCTETS up to END to OUT, STREAM's output, in pieces the write timeout is for.
+Each waits for the client's window (#157); less than a frame may stay queued."
   (loop for start from 0 below end by 16384
         do (let ((start start))
              (%call-on-wire stream
                             (lambda ()
                               (write-sequence octets out
                                               :start start
-                                              :end (min end (+ start 16384))))))))
+                                              :end (min end (+ start 16384)))
+                              (%drain stream :above 16383))))))
 
 (defun %write-clack-body (stream body)
   "Send BODY (list of strings and octet vectors, octet vector or binary input
@@ -519,7 +532,7 @@ stream) and end the stream."
                while (plusp len)
                do (%write-pieces stream out buffer :end len)))))
     ;; Only a whole body ends the stream; after an error it is reset.
-    (%call-on-wire stream (lambda () (close out)))))
+    (%call-on-wire stream (lambda () (close out) (%drain stream)))))
 
 (defun %empty-body-p (body)
   (or (null body) (and (consp body) (every (lambda (s) (zerop (length s))) body))))
@@ -589,7 +602,8 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
              (when chunk
                (%write-pieces stream out (%octets chunk start end)))
              (%call-on-wire stream (lambda ()
-                                     (if close (close out) (force-output out)))))))))))
+                                     (if close (close out) (force-output out))
+                                     (%drain stream))))))))))
 
 (defun %log-app-error (connection condition late)
   (http-server-protocol:log-app-error (http2-connect-server connection) +logger+
@@ -650,28 +664,45 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
              (%refuse-request stream (hp:request-error-status problem) "Bad Request"
                               (princ-to-string problem)))
             (t (%run-app stream env connect-p (lambda () (setf late t))))))
+      (stream-closed () nil)
       (error (e)
         (cond
-          ;; The write timeout: nothing more to say, and it is logged.
+          ;; The client is gone: nothing more to say, and it is logged.
           ((%lost (http2/core:get-connection stream))
            (http2/core:close-http2-stream stream :reset))
           (t
            (%log-app-error (http2/core:get-connection stream) e late)
            (cond
+             ((%closed-p stream) nil)
              (late (%reset-stream stream))
              (connect-p (%send-status-headers stream 500 '() :end-stream t))
              (t (%send-full-response stream 500 '(:content-type "text/plain")
                                      '("Internal Server Error") nil (lambda ()))))))))))
 
+(defun %answer (stream thunk)
+  "Call THUNK, which answers STREAM's request, inside its span.  One answer at a
+time: a request read while the app waits for a window comes after it returns."
+  (let ((connection (http2/core:get-connection stream)))
+    (flet ((run (stream thunk)
+             (setf (%busy connection) (stack-concurrency:current-thread))
+             (unwind-protect (%call-in-span stream thunk)
+               (setf (%reading-since connection) (%now)
+                     (%busy connection) nil))))
+      (cond
+        ((%busy connection)
+         (setf (%deferred connection)
+               (append (%deferred connection) (list (cons stream thunk)))))
+        (t
+         (run stream thunk)
+         (loop for (next . answer) = (pop (%deferred connection))
+               while next
+               unless (or (%closed-p next) (%lost connection))
+                 do (run next answer)))))))
+
 (defun %dispatch-clack (stream &key connect-p)
   (when connect-p
     (setf (http2-stream-connect-dispatched-p stream) t))
-  (let ((connection (http2/core:get-connection stream)))
-    (setf (%busy connection) t)
-    (unwind-protect
-         (%call-in-span stream (lambda () (%answer-clack stream connect-p)))
-      (setf (%reading-since connection) (%now)
-            (%busy connection) nil))))
+  (%answer stream (lambda () (%answer-clack stream connect-p))))
 
 (defmethod http-server-protocol:backend-make-server
     ((backend http2-server-backend) &key host port app ssl-cert ssl-key backlog log)

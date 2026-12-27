@@ -39,6 +39,7 @@
 
 (defmethod http2/core:close-http2-stream :before ((stream http2-connect-stream) reason)
   (declare (ignore reason))
+  (setf (%closed-p stream) t)
   (%body-ended stream))
 
 (defmethod http2/server:cleanup-connection :after
@@ -99,6 +100,8 @@ that also carries a CONNECT tunnel is left alone."
 
 (defun %call-on-wire (stream thunk)
   "Call THUNK, which sends one piece of STREAM's reply, under the watcher's eye."
+  (when (%closed-p stream)
+    (error 'stream-closed))
   (let* ((connection (http2/core:get-connection stream))
          (server (http2-connect-server connection)))
     (if (and server (%write-timeout server))
@@ -110,6 +113,31 @@ that also carries a CONNECT tunnel is left alone."
               (setf (%writes server) (remove write (%writes server) :test #'eq)))))
         (funcall thunk))))
 
+(defun %lose (connection reason)
+  "Note that CONNECTION's client is gone, with one log line for REASON."
+  (unless (%lost connection)
+    (setf (%lost connection) t)
+    (let ((peer (%stream-peer (http2/core:get-network-stream connection))))
+      (http-server-protocol:log-server-event
+       (http2-connect-server connection) :info +logger+ "connection closed"
+       :reason reason :peer-addr (first peer) :peer-port (second peer)))))
+
+;;; Flow control (#157).  The app runs in the thread that reads the connection, so
+;;; a write that has no window reads the client's frames itself until there is one.
+
+(defun %drain (stream &key (above 0))
+  "Wait until the client's window has let STREAM's queued output through, when it
+is more than ABOVE octets.  Called under %CALL-ON-WIRE, so the write timeout is the
+limit.  An app that writes from a thread of its own does not wait: the connection's
+thread reads then."
+  (let ((connection (http2/core:get-connection stream)))
+    (when (eq (%busy connection) (stack-concurrency:current-thread))
+      ;; Nothing was read while the app worked: no fault of a request body.
+      (setf (%reading-since connection) (%now))
+      (unless (handler-bind ((error (lambda (e) (%lose connection (princ-to-string e)))))
+                (http2/stream-overlay:drain-output stream :above above))
+        (error 'stream-closed)))))
+
 (defun %close-untaken (server)
   "End the connections whose client has not taken the piece being sent."
   (let ((timeout (%write-timeout server))
@@ -120,12 +148,7 @@ that also carries a CONNECT tunnel is left alone."
                    (%writes server))
             when (and (> (- now since) timeout)
                       (not (%lost connection)))
-              do (setf (%lost connection) t)
-                 (let ((peer (%stream-peer (http2/core:get-network-stream connection))))
-                   (http-server-protocol:log-server-event
-                    server :info +logger+ "connection closed"
-                    :reason (format nil "the client took nothing for ~A s" timeout)
-                    :peer-addr (first peer) :peer-port (second peer)))
+              do (%lose connection (format nil "the client took nothing for ~A s" timeout))
                  (%shut-down connection)))))
 
 (defun %start-watcher (server)

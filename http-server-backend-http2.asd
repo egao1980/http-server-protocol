@@ -1,5 +1,5 @@
 (defsystem "http-server-backend-http2"
-  :version "0.15.0"
+  :version "0.16.0"
   :description "HTTP/2 Clack backend (RFC 8441 Extended CONNECT) for http-server-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -12,7 +12,7 @@
                (:version "cl-stack-ssl" "3.5.9.10")
                ;; 2.2.1 exports GET-SETTINGS, VANILLA-SERVER-CONNECTION and the
                ;; error codes (#50, #87)
-               (:version "http2/server/threaded" "2.2.7")
+               (:version "http2/server/threaded" "2.2.9")
                (:version "encoding-protocol" "0.22.0")
                (:version "io-socket" "0.16.2")
                "flexi-streams" "usocket" "trivial-garbage" "trivial-gray-streams")
@@ -33,7 +33,8 @@
                (:file "http2-package")
                (:file "http2-backend-test")
                (:file "h2c-test")
-               (:file "http2-write-timeout-test"))
+               (:file "http2-write-timeout-test")
+               (:file "http2-window-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

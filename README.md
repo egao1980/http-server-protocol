@@ -177,8 +177,16 @@ A body that stops arriving signals `request-body-timeout` where the app reads it
 `:write-timeout` on `make-async-backend`, `make-hunchentoot-backend` and `make-http2-server-backend`: seconds a client may take nothing of a reply (default 20; NIL: no limit). Then the connection is closed and its thread is free. One `info` line, "connection closed"; the app's write gets an error, which is not logged as an app error. A slow client that keeps reading is not touched.
 
 - HTTP/1.1 (async, Hunchentoot, a cleartext HTTP/2 listener): the time counts from the last octets the client took.
-- HTTP/2: the time is for one 16 KiB piece of a reply, so a client slower than that per 20 s is closed. A reply that waits for the client's flow-control window is not covered yet (#157).
+- HTTP/2: the time is for one 16 KiB piece of a reply, so a client slower than that per 20 s is closed. That includes the wait for the client's flow-control window (#157).
 - Woo: no option. It holds no thread for a slow client: replies wait in memory, and a connection without any traffic is closed after `woo.ev:*connection-timeout*` seconds (900). That limit covers reads and writes together, so a low value also ends quiet event streams.
+
+### Flow control on HTTP/2 (0.16.0, #157)
+
+A write waits until the client's window lets it out, so a reply of any size goes to a client with the default window (64 KiB) and is not kept in memory.
+
+- While it waits, the connection's other frames are read. A request that arrives then is answered after the current one, one app call at a time as before.
+- The client resets the stream: the app's write gets an error, which is not logged as an app error. The connection goes on.
+- An app that calls its writer from a thread of its own does not wait: up to 1 MiB is queued, then an error (#166).
 
 `start` with `:background nil` returns after `stop` from another thread, on every backend (#125). A backend whose own loop does not block calls `wait-until-stopped`.
 
@@ -301,6 +309,7 @@ A first-party HTTP/1.1 backend on the stack's own I/O, to replace hunchentoot as
 
 ## Changes
 
+- `http-server-backend-http2` 0.16.0: a reply waits for the client's flow-control window (#157). Over 1 MiB it failed for a client with the default window, and a client that never opened its window held it without limit. Needs http2 2.2.9.
 - `http-server-backend-async` 0.7.0, `http-server-backend-hunchentoot` 0.12.0, `http-server-backend-http2` 0.15.0: `:write-timeout`, 20 s by default (#153, security). Before, a client that stopped reading held a Hunchentoot or HTTP/2 thread without limit; async used its read timeout and logged nothing.
 - `http-server-backend-hunchentoot` 0.12.0 also: on CCL `localhost` is `127.0.0.1`; on ABCL `0.0.0.0` takes IPv4 only, and a request with bad framing gets its 400 (#151). Cleartext connections run on io-socket streams on every Lisp.
 - `http-server-protocol` 0.19.0, `http-server-backend-http2` 0.14.1: **`target` in the log lines no longer has the query string**, on every backend and in the app's own lines during a request; it is dropped, not masked. An app that needs the query in its log writes `:query-string` itself. `target-path` is exported for backend authors. `:request-uri`, for the app and for a `:trust-trace-context` function, is unchanged (#156).
