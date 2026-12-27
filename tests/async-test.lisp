@@ -78,6 +78,11 @@
     (check-request-log (lambda (path) (raw-exchange port (get-request path :close t)))
                        #'%logged "HTTP-SERVER-BACKEND-ASYNC")))
 
+(deftest async-trace-context-needs-trust
+  (%with-async (port)
+    (check-trace-context server (lambda (path headers)
+                                  (raw-exchange port (get-request path :close t :headers headers))))))
+
 (deftest async-refusals-are-logged
   ;; #113: a refused request leaves one line with its status and the peer.
   (dolist (case '(("GARBAGE" "status=400")

@@ -10,7 +10,7 @@
            #:post-request #:check-unread-body #:check-unread-large-body
            #:check-connection-close #:check-client-close #:check-server-name #:check-body-timeout #:check-bad-framing #:check-server-header
            #:check-body-shapes
-           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end))
+           #:read-request-body #:echo-summary #:check-echo-body #:check-utf8-body #:check-bound-address #:check-head-has-no-body #:contract-file #:check-foreground-start #:answers-ok-p #:check-file-body #:check-short-body #:check-bodyless-status #:check-odd-requests #:check-request-log #:check-trace-context #:wait-for-text #:check-tls-session-resumption #:check-silent-tls-clients #:check-http-1.0-stream #:check-tls-end))
 
 (in-package #:http-server-protocol/tests/raw)
 
@@ -48,6 +48,7 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
          (lock (stack-concurrency:make-lock))
          (out (make-array 0 :element-type '(unsigned-byte 8)
                             :adjustable t :fill-pointer 0))
+         (reader nil)
          (closed-p nil)
          (failure nil)
          (deadline (+ (get-internal-real-time)
@@ -58,36 +59,45 @@ Blocking reads in a thread: WAIT-FOR-INPUT misses buffered bytes on Windows."
              (write-sequence (map '(vector (unsigned-byte 8)) #'char-code request)
                              stream)
              (finish-output stream)
-             (let ((reader
-                     (stack-concurrency:make-thread
-                      (lambda ()
-                        (loop for byte = (handler-case (read-byte stream nil :eof)
-                                           (error (e) (setf failure e) :eof))
-                              until (eq byte :eof)
-                              do (stack-concurrency:with-lock (lock)
-                                   (vector-push-extend byte out))
-                              finally (setf closed-p t)))
-                      :name "raw-exchange reader")))
-               (loop while (and (stack-concurrency:thread-alive-p reader)
-                                (< (get-internal-real-time) deadline)
-                                (not (and until (funcall until (text)))))
-                     do (when (and then-send (funcall then-when (text)))
-                          (ignore-errors
-                            (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
-                                                 then-send)
-                                            stream)
-                            (finish-output stream))
-                          (setf then-send nil))
-                        (sleep 0.02))
-               (values (text) closed-p failure)))
+             (setf reader
+                   (stack-concurrency:make-thread
+                    (lambda ()
+                      (loop for byte = (handler-case (read-byte stream nil :eof)
+                                         (error (e) (setf failure e) :eof))
+                            until (eq byte :eof)
+                            do (stack-concurrency:with-lock (lock)
+                                 (vector-push-extend byte out))
+                            finally (setf closed-p t)))
+                    :name "raw-exchange reader"))
+             (loop while (and (stack-concurrency:thread-alive-p reader)
+                              (< (get-internal-real-time) deadline)
+                              (not (and until (funcall until (text)))))
+                   do (when (and then-send (funcall then-when (text)))
+                        (ignore-errors
+                          (write-sequence (map '(vector (unsigned-byte 8)) #'char-code
+                                               then-send)
+                                          stream)
+                          (finish-output stream))
+                        (setf then-send nil))
+                      (sleep 0.02))
+             (values (text) closed-p failure))
+        ;; The reader first: one still in its read would go on with the next
+        ;; connection that gets the descriptor (#148).
+        (when sock
+          ;; :INPUT only: after :IO, Linux leaves a server that writes into a full window waiting
+          (ignore-errors (usocket:socket-shutdown sock :input))
+          (when reader
+            (ignore-errors (stack-concurrency:join-thread reader :timeout 5))))
         (ignore-errors (if tls
                            (close stream :abort t)
                            (usocket:socket-close sock)))))))
 
-(defun get-request (path &key close (method "GET"))
+(defun get-request (path &key close (method "GET") headers)
   (let ((crlf (format nil "~c~c" #\return #\linefeed)))
     (concatenate 'string method " " path " HTTP/1.1" crlf
                  "Host: 127.0.0.1" crlf
+                 (format nil "~:{~A: ~A~A~}"
+                         (loop for (name . value) in headers collect (list name value crlf)))
                  (if close (concatenate 'string "Connection: close" crlf) "")
                  crlf)))
 
@@ -196,6 +206,42 @@ error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
                                       "peer-addr=127.0.0.1"))
                     (rove:ok (search part text) (format nil "~A in ~A" part text)))))))))
 
+(defun check-trace-context (server get)
+  "#150: SERVER continues a client's trace only when told to; the app gets the
+baggage either way.  GET sends a GET request for a path with an alist of headers
+and returns the reply's text."
+  (let* ((trace "4bf92f3577b34da6a3ce929d0e0e4736")
+         (headers (list (cons "traceparent" (format nil "00-~A-00f067aa0ba902b7-01" trace))
+                        (cons "baggage" "tenant=7")
+                        (cons "x-proxy" "yes")))
+         (asked nil))
+    (call-recording-spans
+     (lambda (spans)
+       (flet ((continued-p (trust &optional (headers headers))
+                (setf (http-server-protocol:server-trust-trace-context server) trust)
+                (and (search (format nil "trace=~A " trace) (funcall get "/trace" headers)) t)))
+         (rove:ng (http-server-protocol:server-trust-trace-context server) "off by default")
+         (rove:ng (continued-p nil))
+         (rove:ok (null (stack-telemetry:telemetry-span-parent-id (first (funcall spans))))
+                  "a trace of its own")
+         (rove:ok (search "baggage=tenant=7." (funcall get "/trace" headers))
+                  "the baggage without trust")
+         (rove:ok (continued-p t) "T: every client's")
+         (rove:ok (find "00f067aa0ba902b7" (funcall spans)
+                        :key #'stack-telemetry:telemetry-span-parent-id :test #'equal)
+                  "a child of the client's span")
+         (rove:ng (continued-p t '(("traceparent" . "00-zz-00f067aa0ba902b7-01"))) "malformed")
+         (rove:ng (continued-p t '()) "none")
+         (rove:ok (continued-p (lambda (request)
+                                 (setf asked request)
+                                 (equal "yes" (http-server-protocol:request-header request "X-Proxy"))))
+                  "a function: yes")
+         (rove:ok (equal '("127.0.0.1" "/trace")
+                         (list (getf asked :remote-addr) (getf asked :request-uri))))
+         (rove:ng (continued-p (constantly nil)) "a function: no")
+         (rove:ng (continued-p (lambda (request) (error "broken ~A" (getf request :request-uri))))
+                  "an error in it is a no"))))))
+
 (defun contract-app (env)
   "Clack app exercising the contract, by path:
 /ok          head, two chunks, clean close
@@ -224,6 +270,11 @@ error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
        (setf *seen-trace-id* (and (stack-telemetry:current-span)
                                   (stack-telemetry:current-trace-id)))
        '(200 (:content-type "text/plain") ("span")))
+      ((string= path "/trace")
+       (list 200 '(:content-type "text/plain")
+             (list (format nil "trace=~A baggage=~{~{~A=~A~}~}."
+                           (stack-telemetry:current-trace-id)
+                           (http-server-protocol:request-baggage env)))))
       ((string= path "/server")
        '(200 (:content-type "text/plain" :server "app/1") ("named")))
       ((string= path "/octet-list")
@@ -315,9 +366,10 @@ error.  GET sends one GET request for a path, TEXT-FN hands out new log text."
 
 (defun check-late-abort (port path)
   "Keep-alive request to PATH: only an abort closes the connection."
-  (multiple-value-bind (text closed-p) (raw-exchange port (get-request path))
+  (multiple-value-bind (text closed-p failure) (raw-exchange port (get-request path))
     (rove:ok (eql 0 (search "HTTP/1.1 200" text)) "head was already out")
-    (rove:ok (search "partial " text) "data before the failure is delivered")
+    (rove:ok (search "partial " text)
+             (format nil "data before the failure is delivered (read error: ~A)" failure))
     (rove:ok (not (search +last-chunk+ text)) "no terminating 0-length chunk")
     (rove:ok closed-p "server closes the connection")
     (rove:ok (= 1 (count-of "HTTP/1.1" text)) "no second status line")))

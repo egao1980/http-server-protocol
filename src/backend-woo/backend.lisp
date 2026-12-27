@@ -260,7 +260,9 @@ span covers the app and its reply."
         (with-request-span (:method (string (getf env :request-method))
                             :target (getf env :request-uri)
                             :peer-addr (getf env :remote-addr)
-                            :peer-port (getf env :remote-port))
+                            :peer-port (getf env :remote-port)
+                            :server server
+                            :headers (getf env :headers))
           (%answer server env responder))))))
 
 ;;; Start (#24).  The listening socket is bound here, in the caller: a bind

@@ -61,6 +61,12 @@ names in any case, is taken from hand-built envs."
         (values (gethash (string-downcase name) headers))
         (cdr (assoc name headers :test #'string-equal)))))
 
+(defun request-baggage (env)
+  "The W3C baggage of Clack ENV's request as entries (KEY VALUE PROPERTY...).  It is
+what the client claims: the server uses it for nothing, whatever
+SERVER-TRUST-TRACE-CONTEXT says.  Check it before you rely on it or pass it on."
+  (nth-value 1 (stack-telemetry:extract-trace-context (getf env :headers))))
+
 (defun request-peer-closed-p (env)
   "Has the client of Clack ENV's request closed its connection while the app
 works (0.16.0, #147)?  → true or NIL; the second value is NIL when the backend

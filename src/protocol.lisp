@@ -16,6 +16,10 @@
    (log :initarg :log :initform nil :accessor server-log
         :documentation "Stream for the server's log lines (app errors, refused
 requests, backend connection lines). NIL: STACK-LOG:*LOG-BACKEND*.")
+   (trust-trace-context :initarg :trust-trace-context :initform nil
+                        :accessor server-trust-trace-context
+                        :documentation "Whose TRACEPARENT the request span
+continues: NIL nobody's, T everybody's, or a function (SERVE).")
    (running :initform nil :accessor running-p
             :documentation "True between a successful START and STOP.  Backends
 set it with (SETF RUNNING-P); a backend with its own notion of running
@@ -64,10 +68,16 @@ non-local exit, an interrupt for example, it stops SERVER."
   server)
 
 (defun serve (app &key (host "127.0.0.1") (port 8080) (background t)
-                    ssl-cert ssl-key backlog log
+                    ssl-cert ssl-key backlog log trust-trace-context
                     (backend *http-server-backend*))
   "Make + start a server for Clack APP. Returns the SERVER.
-LOG: stream for app errors and the backend's own log lines (SERVER-LOG)."
+LOG: stream for app errors and the backend's own log lines (SERVER-LOG).
+TRUST-TRACE-CONTEXT: whose TRACEPARENT and TRACESTATE headers the request span
+continues (SERVER-TRUST-TRACE-CONTEXT).  NIL, the default: nobody's, each request
+is its own trace.  T: every client's.  A function: that of the requests it returns
+true for; it gets a plist with :REMOTE-ADDR, :REQUEST-URI and :HEADERS, which
+REQUEST-HEADER reads.  An error in it counts as no."
+  (check-type trust-trace-context (or symbol function))
   (unless backend
     (error 'http-server-start-error
            :message "*http-server-backend* unbound — load http-server-backend-hunchentoot"))
@@ -75,6 +85,7 @@ LOG: stream for app errors and the backend's own log lines (SERVER-LOG)."
                                      :host host :port port :app app
                                      :ssl-cert ssl-cert :ssl-key ssl-key
                                      :backlog backlog :log log)))
+    (setf (server-trust-trace-context server) trust-trace-context)
     (start server :background background)
     server))
 

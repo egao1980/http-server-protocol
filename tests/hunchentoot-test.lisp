@@ -124,6 +124,22 @@
     (let ((text (wait-for-text (lambda () (get-output-stream-string log)) "status=501")))
       (ok (search "request refused" text) text))))
 
+(deftest trace-context-needs-trust
+  (%with-streaming-server (port log)
+    (check-trace-context server (lambda (path headers)
+                                  (raw-exchange port (get-request path :close t :headers headers))))
+    (ok (search "trust-trace-context failed" (get-output-stream-string log)))))
+
+(deftest serve-trust-trace-context
+  (flet ((trust (&rest args)
+           (srv:with-server (server (constantly '(204 () ())) :port (free-port)
+                                                              :trust-trace-context (first args))
+             (srv:server-trust-trace-context server))))
+    (ok (null (trust nil)))
+    (ok (eq t (trust t)))
+    (ok (signals (srv:serve #'contract-app :port (free-port) :trust-trace-context "yes")
+                 'type-error))))
+
 (deftest serve-log-option
   ;; #25: one :log stream per server, the same key on every backend.
   (let ((log (make-string-output-stream)))

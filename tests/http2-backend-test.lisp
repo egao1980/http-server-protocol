@@ -416,6 +416,13 @@
                      text)
                  (ok (search status text) text))))))
 
+(deftest h2-trace-context-needs-trust
+  (%with-h2 (port)
+    (http-server-protocol/tests/raw:check-trace-context
+     server
+     (lambda (path headers)
+       (nth-value 1 (%fetch port path :additional-headers headers))))))
+
 (deftest h2-refused-streams-leave-the-table
   ;; #62: a client that never ends its refused streams keeps nothing here.
   (let* ((server (make-instance 'http2-server :max-request-body-bytes 2

@@ -65,6 +65,10 @@
     (%with-woo (port)
       (check-request-log (lambda (path) (raw-exchange port (get-request path :close t)))
                          #'%logged "HTTP-SERVER-BACKEND-WOO")))
+  (deftest woo-trace-context-needs-trust
+    (%with-woo (port)
+      (check-trace-context server (lambda (path headers)
+                                    (raw-exchange port (get-request path :close t :headers headers))))))
   (deftest woo-early-failure-is-500
     ;; #25: /bad-list got Woo's own 500 with an empty body.
     (dolist (path '("/early" "/bad-list"))
