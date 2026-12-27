@@ -112,6 +112,10 @@ a pathname body must name a file that opens (#127)."
 (defun %head-request-p (env)
   (eq (getf env :request-method) :head))
 
+(defun %no-content-p (status)
+  "A reply with STATUS never has a body (RFC 9110 6.4.1)."
+  (or (<= 100 status 199) (= status 204) (= status 304)))
+
 (defun %head-response (status headers body body-p)
   (let ((length (or (getf headers :content-length)
                     (and body (response-body-length body)))))
@@ -136,6 +140,8 @@ chunks, an empty one too (#116)."
   (destructuring-bind (status headers &optional (body nil body-p)) response
     (let ((headers (copy-list headers)))
       (cond
+        ;; No body, whatever the app gave (#160).
+        ((%no-content-p status) (list status headers nil))
         ((%head-request-p env) (%head-response status headers body body-p))
         ((not body-p) (list status headers))
         ((consp body)
@@ -232,7 +238,7 @@ An error before the head is a 500 (Woo's own has an empty body, #25)."
                    (writer (funcall responder head)))
                (setf head-sent t)
                (cond
-                 ((%head-request-p env)
+                 ((or (%head-request-p env) (%no-content-p (first head)))
                   (%head-writer socket (and (functionp writer) writer)))
                  ((functionp writer)
                   (when close-p

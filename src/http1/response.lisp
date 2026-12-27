@@ -75,11 +75,22 @@ peer's (#98): noted in EXCHANGE so %RESPOND does not log it as the app's."
   (setf (exchange-head-sent exchange) t
         (exchange-status exchange) status))
 
-(defun %send-file (exchange status fields path)
+(defun %length-field (exchange status headers length)
+  "The Content-Length field, as an alist, for a body of LENGTH octets and the app's
+HEADERS.  None on 1xx and 204.  A 304 says what the 200 would have had, so only
+the app's own (#160, RFC 9110 8.6); HEAD prefers that one (#107)."
+  (let ((value (cond ((or (<= 100 status 199) (= status 204)) nil)
+                     ((= status 304) (%app-content-length headers))
+                     ((string= (exchange-method exchange) "HEAD")
+                      (or (%app-content-length headers) length))
+                     (t length))))
+    (and value (list (cons "Content-Length" value)))))
+
+(defun %send-file (exchange status headers fields path)
   (let ((stream (exchange-stream exchange)))
     (with-open-file (in path :element-type '(unsigned-byte 8))
       (%write-head exchange status
-                   (append fields (list (cons "Content-Length" (file-length in)))))
+                   (append fields (%length-field exchange status headers (file-length in))))
       (unless (%no-body-p exchange status)
         (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8))))
           (loop for n = (read-sequence buffer in)
@@ -107,18 +118,14 @@ status or body element fails before any octet is written."
     (let ((stream (exchange-stream exchange))
           (fields (%response-headers exchange headers)))
       (if (pathnamep body)
-          (%send-file exchange status fields body)
-          (let* ((chunks (if (listp body)
-                             (mapcar #'%chunk-octets body)
-                             (list (%chunk-octets body))))
-                 (length (or (and (string= (exchange-method exchange) "HEAD")
-                                  ;; HEAD: the length GET would send (#107)
-                                  (%app-content-length headers))
-                             (reduce #'+ chunks :key #'length))))
+          (%send-file exchange status headers fields body)
+          (let ((chunks (if (listp body)
+                            (mapcar #'%chunk-octets body)
+                            (list (%chunk-octets body)))))
             (%write-head exchange status
-                         (if (or (<= 100 status 199) (= status 204))
-                             fields
-                             (append fields (list (cons "Content-Length" length)))))
+                         (append fields
+                                 (%length-field exchange status headers
+                                                (reduce #'+ chunks :key #'length))))
             (unless (%no-body-p exchange status)
               (dolist (chunk chunks)
                 (write-sequence chunk stream)))))

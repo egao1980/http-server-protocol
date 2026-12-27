@@ -783,7 +783,7 @@ app's own: the head says what GET would send (#107, RFC 9110 9.3.2)."
       (%set-headers status headers)
       (cond
         ((not body-p) (%streaming-writer status))
-        ((pathnamep body)
+        ((and (pathnamep body) (not (%no-content-p status))) ; no file on a 304 (#160)
          (hunchentoot:handle-static-file body (getf headers :content-type)))
         (t (%send-chunks status headers chunks))))))
 

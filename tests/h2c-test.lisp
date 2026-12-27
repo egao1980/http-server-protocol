@@ -199,6 +199,7 @@ and a host field for each of HOSTS."
     (http-server-protocol/tests/raw:check-server-name port)
     (http-server-protocol/tests/raw:check-bad-framing port)
     (http-server-protocol/tests/raw:check-head-has-no-body port)
+    (http-server-protocol/tests/raw:check-bodyless-status port)
     (http-server-protocol/tests/raw:check-odd-requests port)))
 
 (defun %h2c-raw (port function)

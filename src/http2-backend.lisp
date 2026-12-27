@@ -540,6 +540,10 @@ stream) and end the stream."
 (defun %head-request-p (stream)
   (equal (http2/core:get-method stream) "HEAD"))
 
+(defun %bodyless-status-p (status)
+  "True when a reply with STATUS has no body (RFC 9110 6.4.1)."
+  (or (< status 200) (= status 204) (= status 304)))
+
 (defun %send-full-response (stream status headers body connect-p head-sent)
   "Head + whole BODY.  An empty body, and any body on HEAD (#123), ends the
 stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
@@ -548,10 +552,10 @@ stream on the HEADERS frame, with BODY's Content-Length where one is allowed."
     (connect-p
      (%send-status-headers stream status headers)
      (funcall head-sent))
-    ((or (%empty-body-p body) (%head-request-p stream))
+    ((or (%empty-body-p body) (%head-request-p stream) (%bodyless-status-p status))
      (%send-status-headers
       stream status
-      (if (or (getf headers :content-length) (< status 200) (= status 204) (= status 304))
+      (if (or (getf headers :content-length) (%bodyless-status-p status))
           headers
           (list* :content-length (http-server-protocol:response-body-length body)
                  headers))

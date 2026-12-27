@@ -125,7 +125,7 @@
   (deftest woo-odd-replies-and-requests
     (%with-woo (port)
       (check-short-body port)
-      (check-bodyless-status port)
+      (check-bodyless-status port :zero-on-204 t)
       (check-odd-requests port)))
 
   ;; #23: TLS settings are honoured or refused, never dropped.
