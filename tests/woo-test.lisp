@@ -196,6 +196,16 @@
         (stack-concurrency:destroy-thread th))
       (loop repeat 100 while (srv:running-p server) do (sleep 0.01))
       (ng (srv:running-p server) "a dead loop is not running")))
+  (deftest woo-loop-error-is-logged
+    ;; #164: the server's log says why it stopped answering.
+    (%with-woo (port)
+      (%logged)
+      (stack-concurrency:interrupt-thread (http-server-backend-woo::%thread server)
+                                          (lambda () (error "loop broken")))
+      (let ((text (wait-for-text #'%logged "loop broken")))
+        (ok (= 1 (count-of "loop broken" text)) text)
+        (ok (search "ERROR" text)))
+      (ng (srv:running-p server))))
 
   (deftest woo-burst-above-50-with-backlog
     ;; #26: :backlog reaches Woo (capped at its maximum, 128).

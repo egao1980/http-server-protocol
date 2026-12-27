@@ -349,7 +349,8 @@ SERVER-PORT become what the OS bound (#75), as Python's server_address."
              (handler-case (%run-loop server fd)
                (error (e)
                  (setf (%failure server) e)
-                 (warn "woo loop exited: ~A" e))))
+                 (log-server-event server :error +logger+ "loop exited"
+                                   :error (princ-to-string e)))))
            :name (format nil "woo-~A" (server-port server))))
     ;; A loop that cannot start (TLS files, libev) dies at once.
     (loop repeat 20
