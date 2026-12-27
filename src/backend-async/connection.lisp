@@ -84,6 +84,18 @@
         (%close-connection conn)
         (%forget server conn)))))
 
+(defun %peer-closed-p (stream raw)
+  "True when the client closed STREAM (RAW, or TLS over it).  Never waits.
+An open socket is readable only with octets to read, and LISTEN takes those into
+STREAM's buffer: readable with nothing to listen to is the end.  Asked twice, as
+a TLS record may come in parts."
+  (flet ((ended ()
+           (and (not (listen stream))
+                (io:wait-readable raw :timeout 0)
+                (not (listen stream)))))
+    (handler-case (and (ended) (ended))
+      (%connection-error () t))))
+
 (defun %serve-connection (server conn)
   "TLS handshake when the server has a context, then every request."
   (let* ((ctx (%tls-context server))
@@ -107,6 +119,7 @@
            :connection-error '%connection-error
            :read-timeout-p
            (lambda (e) (typep e 'io:io-read-timeout))
+           :peer-closed-p (lambda () (%peer-closed-p stream raw))
            :stop-p (lambda () (%stopping server))
            :busy (lambda (busy) (setf (connection-busy conn) busy))))))
 

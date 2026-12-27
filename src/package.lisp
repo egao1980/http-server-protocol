@@ -130,6 +130,7 @@
            #:note-response-status
            #:log-server-event
            #:log-app-error
-           #:log-refused-request))
+           #:log-refused-request
+           #:request-peer-closed-p))
 
 (in-package #:http-server-protocol)

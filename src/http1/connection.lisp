@@ -5,7 +5,7 @@
 
 (defstruct (link (:constructor make-link (server stream logger scheme remote-addr
                                                  remote-port extra connection-error
-                                                 read-timeout-p)))
+                                                 read-timeout-p peer-closed-p)))
   "One client connection."
   (server nil :read-only t)
   (stream nil :read-only t)
@@ -16,12 +16,13 @@
   (extra nil :read-only t)
   (connection-error nil :read-only t)
   (read-timeout-p nil :read-only t)
+  (peer-closed-p nil :read-only t)
   (aborted nil))
 
 (defun serve-connection (server stream
                          &key logger (scheme "http") remote-addr remote-port extra
                            (connection-error 'stream-error)
-                           (read-timeout-p (constantly nil))
+                           (read-timeout-p (constantly nil)) peer-closed-p
                            (stop-p (constantly nil)) (busy (constantly nil)))
   "Answer the HTTP/1.1 requests on STREAM (binary, both ways) with SERVER's app
 until the connection should end.  The caller closes STREAM.
@@ -33,10 +34,13 @@ EXTRA (a plist) go into the env.  CONNECTION-ERROR: type specifier of what a
 lost or slow client signals from STREAM; such an error leaves this function.
 READ-TIMEOUT-P: true of the errors that are STREAM's read timeout; while the app
 reads the request body, REQUEST-BODY-TIMEOUT (408) takes its place.
+PEER-CLOSED-P: a function of no arguments, true once the client closed STREAM;
+it must not wait nor drop input.  It answers the app's REQUEST-PEER-CLOSED-P,
+called from any thread but only during a request (0.3.0, #147).
 STOP-P is asked before each request.  BUSY is called with T once a request head
 is read and with NIL after its reply."
   (let ((link (make-link server stream logger scheme remote-addr remote-port extra
-                         connection-error read-timeout-p)))
+                         connection-error read-timeout-p peer-closed-p)))
     (loop while (and (not (funcall stop-p))
                      (%serve-request link busy)))
     (and (link-aborted link) :aborted)))
@@ -89,6 +93,18 @@ the connection (#132); a lost client is noted in EXCHANGE as a peer error."
            ((typep e (link-connection-error link))
             (setf (exchange-peer-error exchange) e))))))
 
+(defun %peer-watch (link)
+  "→ two functions: LINK's PEER-CLOSED-P for one request's env, and the one that
+ends it, after which the first answers NIL and leaves the stream alone.  NIL and
+a no-op without a PEER-CLOSED-P."
+  (let ((ask (link-peer-closed-p link))
+        (lock (cc:make-lock :name "peer watch"))
+        (live t))
+    (if ask
+        (values (lambda () (cc:with-lock (lock) (and live (funcall ask))))
+                (lambda () (cc:with-lock (lock) (setf live nil))))
+        (values nil (constantly nil)))))
+
 (defun %answer-request (link method target version headers)
   "→ true when the connection stays open, and the status sent (or NIL)."
   (let ((request-method (%method-keyword method))
@@ -125,7 +141,13 @@ the connection (#132); a lost client is noted in EXCHANGE as a peer error."
         (when (and (not (eq kind :none)) (%expects-continue-p version headers))
           (hp:write-response-head stream 100 '())
           (finish-output stream))
-        (%respond exchange (srv:server-app server) env)
+        (multiple-value-bind (peer-closed-p end-watch) (%peer-watch link)
+          (unwind-protect
+               (%respond exchange (srv:server-app server)
+                         (if peer-closed-p
+                             (list* :http-server-protocol.peer-closed-p peer-closed-p env)
+                             env))
+            (funcall end-watch)))
         (setf (link-aborted link) (exchange-aborted exchange))
         (values (and (not (exchange-close exchange))
                      (handler-case (%drain-body body)

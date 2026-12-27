@@ -61,6 +61,18 @@ names in any case, is taken from hand-built envs."
         (values (gethash (string-downcase name) headers))
         (cdr (assoc name headers :test #'string-equal)))))
 
+(defun request-peer-closed-p (env)
+  "Has the client of Clack ENV's request closed its connection while the app
+works (0.16.0, #147)?  → true or NIL; the second value is NIL when the backend
+cannot tell.  Never blocks and loses no octet of a next request.  Any thread may
+ask, but not while another one reads the request body: read that first.  A client
+that only stopped sending (a half close) counts as gone, as in Go's net/http.
+After the reply the answer is NIL."
+  (let ((ask (getf env :http-server-protocol.peer-closed-p)))
+    (if ask
+        (values (and (funcall ask) t) t)
+        (values nil nil))))
+
 (defun %content-length (env)
   (let ((length (getf env :content-length)))
     (and (typep length '(integer 0)) length)))
