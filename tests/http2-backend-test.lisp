@@ -596,6 +596,26 @@ on its default signature algorithms).  NIL for any other curl."
             (http-server-protocol:stop server)))
         (http-server-protocol/tests/raw:check-bound-address #'serve)))
 
+(deftest h2-bind-failure-signals
+  ;; #161: the protocol's condition, cleartext and TLS.
+  (let ((first (http-server-protocol:serve #'http-server-protocol/tests/raw:contract-app
+                                           :host "127.0.0.1" :port 0
+                                           :log (make-broadcast-stream)
+                                           :backend (make-http2-server-backend))))
+    (unwind-protect
+         (dolist (tls (list nil (list :ssl-cert (%pki "server.crt")
+                                      :ssl-key (%pki "server.key"))))
+           (let ((server (apply #'http-server-protocol:backend-make-server
+                                (make-http2-server-backend)
+                                :host "127.0.0.1"
+                                :port (http-server-protocol:server-port first)
+                                :app #'http-server-protocol/tests/raw:contract-app
+                                :log (make-broadcast-stream) tls)))
+             (ok (signals (http-server-protocol:start server)
+                          'http-server-protocol:http-server-bind-error))
+             (ng (http-server-protocol:running-p server))))
+      (http-server-protocol:stop first))))
+
 (deftest h2-foreground-start-blocks-until-stop
   (http-server-protocol/tests/raw:check-foreground-start
    (http-server-protocol:backend-make-server

@@ -761,12 +761,18 @@ time: a request read while the app waits for a window comes after it returns."
 (defun %start-http2 (server)
   ;; CREATE-SERVER, not START: its second value is the listening socket.
   (multiple-value-bind (handler socket)
-      (http2/server:create-server
-       (http-server-protocol:server-port server)
-       (%make-dispatcher server)
-       :host (http-server-protocol:server-host server)
-       ;; http2 >= 2.1.15; older ones ignore it (backlog 5).
-       :backlog (or (%backlog server) 128))
+      (handler-bind (((or usocket:socket-error usocket:ns-error)
+                       (lambda (e)
+                         (error 'http-server-protocol:http-server-bind-error
+                                :message (format nil "HTTP/2: cannot listen on ~A:~A: ~A"
+                                                 (http-server-protocol:server-host server)
+                                                 (http-server-protocol:server-port server) e)))))
+        (http2/server:create-server
+         (http-server-protocol:server-port server)
+         (%make-dispatcher server)
+         :host (http-server-protocol:server-host server)
+         ;; http2 >= 2.1.15; older ones ignore it (backlog 5).
+         :backlog (or (%backlog server) 128)))
     (setf (http2-server-handler server) handler)
     ;; SERVER-HOST and SERVER-PORT become what the OS bound (#75), as
     ;; Python's server_address.
