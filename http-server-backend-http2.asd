@@ -14,7 +14,8 @@
                ;; error codes (#50, #87)
                (:version "http2/server/threaded" "2.2.10")
                (:version "encoding-protocol" "0.22.0")
-               (:version "io-socket" "0.16.2")
+               (:version "io-socket" "0.18.1")
+               "io-socket/tls"
                "flexi-streams" "usocket" "trivial-garbage" "trivial-gray-streams")
   :properties (:cl-repo (:ci (:with ("mgl-pax" "dref" "autoload"))))
   :serial t

@@ -71,10 +71,11 @@ which the connection ran the app and read nothing does not count."
   "End CONNECTION's traffic from another thread; its own thread closes it."
   (let ((net (http2/core:get-network-stream connection)))
     (handler-case
-        (if (typep net 'cleartext-stream)
-            (io-socket:deadline-stream-shutdown (%stream net))
-            (usocket:socket-shutdown (getf (cddr (%stream-peer net)) :socket) :io))
-      ((or stream-error usocket:socket-condition) () nil))))
+        (io-socket:deadline-stream-shutdown
+         (if (typep net 'cleartext-stream)
+             (%stream net)
+             (io-socket:tls-stream-raw net)))
+      (stream-error () nil))))
 
 (defun %close-if-stalled (server connection)
   "Shut CONNECTION's socket down when all it waits for has stalled.  A connection

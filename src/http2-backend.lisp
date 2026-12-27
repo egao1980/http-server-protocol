@@ -234,12 +234,19 @@ logged as an app error."))
   (declare (ignore data))
   (%apply-body-data stream (- end start) #'call-next-method))
 
-(defclass http2-stack-dispatcher (http2/server:detached-tls-threaded-dispatcher) ()
-  (:documentation "http2's default dispatcher (*VANILLA-SERVER-DISPATCHER*) that
-notes each client's address (#41)."))
+(defclass http2-stack-dispatcher (http2/server:detached-tls-threaded-dispatcher)
+  ((server :initarg :server :reader %server))
+  (:documentation "http2's default dispatcher (*VANILLA-SERVER-DISPATCHER*) with
+io-socket's TLS streams; notes each client's address (#41)."))
 
-(defmethod http2/server:server-socket-stream :around (socket (dispatcher http2-stack-dispatcher))
-  (let ((tls (call-next-method)))
+(defmethod http2/server:server-socket-stream (socket (dispatcher http2-stack-dispatcher))
+  "The TLS side of the connection is io-socket's: the handshake has a time limit,
+and %SHUT-DOWN ends a read from another thread on Windows too, where shutdown(2)
+does not wake cl+ssl's (#157).  http2 has bound its context (ALPN, mutual TLS)."
+  (let* ((server (%server dispatcher))
+         (tls (io-socket:wrap-tls-server (io-socket:wrap-socket socket)
+                                         :certificate (namestring (http2-server-ssl-cert server))
+                                         :key (namestring (http2-server-ssl-key server)))))
     (%note-peer tls socket)
     tls))
 
@@ -408,7 +415,7 @@ http2 drops the DATA still on its way."
     (when (first peer)
       (stack-concurrency:with-lock (*peers-guard*)
         (setf (gethash tls-stream (%peers))
-              (list (usocket:host-to-hostname (first peer)) (second peer) :socket socket))))))
+              (list (usocket:host-to-hostname (first peer)) (second peer)))))))
 
 (defun %stream-peer (net)
   "(address port :socket SOCKET :cert DER :verified FLAG) of the client behind the
@@ -419,7 +426,7 @@ network stream NET, or NIL.  The TLS client certificate (#42) is read once."
         (multiple-value-bind (der verified)
             (ignore-errors
               (cl-stack-ssl:ssl-peer-certificate
-               (cl-stack-ssl:ssl-stream-handle net)))
+               (cl-stack-ssl:ssl-stream-handle (io-socket:tls-stream-ssl-stream net))))
           (setf entry (append entry (list :cert der :verified (and der verified t)))
                 (gethash net (%peers)) entry)))
       entry)))
@@ -761,6 +768,7 @@ time: a request read while the app waits for a window comes after it returns."
                           :stream-class 'http2-connect-stream))))
     (if (http2-server-ssl-cert server)
         (apply #'make-instance 'http2-stack-dispatcher
+               :server server
                :private-key-file (namestring (http2-server-ssl-key server))
                :certificate-file (namestring (http2-server-ssl-cert server))
                (append args
