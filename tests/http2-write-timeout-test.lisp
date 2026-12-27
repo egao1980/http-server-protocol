@@ -10,10 +10,10 @@
   "Frames that leave only the sockets to hold the server back.")
 
 (defun %serve-write-timeout (log &rest args)
-  (lambda (app)
+  (lambda (app &optional (seconds 0.5))
     (apply #'http-server-protocol:serve app
            :host "127.0.0.1" :port 0 :log log
-           :backend (make-http2-server-backend :write-timeout 0.5)
+           :backend (make-http2-server-backend :write-timeout seconds)
            args)))
 
 (defun %start-get (stream &optional (before #()))

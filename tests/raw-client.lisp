@@ -973,6 +973,7 @@ the connection is closed, and it is logged as a lost client, no app error."
 
 (defun check-write-timeout (serve text-fn &key tls)
   "#153, HTTP/1.1.  SERVE and TEXT-FN as for CALL-WITH-STALLED-APP."
+  ;; SERVE takes the write timeout as an optional second argument.
   (dolist (shape '(:stream :list))
     (rove:testing (format nil "~(~A~) body, a client that stops reading" shape)
       (call-with-stalled-app
@@ -986,8 +987,10 @@ the connection is closed, and it is logged as a lost client, no app error."
              (funcall end))))
        :shape shape)))
   (rove:testing "a slow client that keeps reading gets it all"
+    ;; Takes longer in all than the write timeout.  2 s: a slow machine frees
+    ;; the receive buffer in steps of more than half a second.
     (let* ((size (* 128 65536))
-           (server (funcall serve (%piece-app :list 128 (constantly nil)))))
+           (server (funcall serve (%piece-app :list 128 (constantly nil)) 2)))
       (unwind-protect
            (multiple-value-bind (stream end)
                (%connect (http-server-protocol:server-port server) tls)
@@ -997,7 +1000,7 @@ the connection is closed, and it is logged as a lost client, no app error."
                     (rove:ok (< size (loop for n = (read-sequence buffer stream)
                                            sum n
                                            while (= n (length buffer))
-                                           do (sleep 0.01)))
+                                           do (sleep 0.025)))
                              "the whole reply"))
                (funcall end)))
         (http-server-protocol:stop server)))))
